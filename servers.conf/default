@@ -32,6 +32,12 @@ server {
 	# installable fullscreen app instead of a browser shortcut. These
 	# files are not sensitive; the dashboard, control and websocket
 	# stay behind auth.
+	#
+	# /manifest.json is the ordinary site's manifest, linked from
+	# _head.html on every page, and it was missing from this list until
+	# 2026-11-28 -- so home.karotka.cz's own install was degraded in
+	# exactly the way these exemptions exist to prevent.
+	location = /manifest.json        { auth_basic off; allow all; proxy_pass http://127.0.0.1:8001; }
 	location = /manifest.tablet.json { auth_basic off; allow all; proxy_pass http://127.0.0.1:8001; }
 	location = /sw-tablet.js         { auth_basic off; allow all; proxy_pass http://127.0.0.1:8001; }
 	location = /static/icon-192.png  { auth_basic off; allow all; proxy_pass http://127.0.0.1:8001; }

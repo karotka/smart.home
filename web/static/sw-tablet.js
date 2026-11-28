@@ -9,7 +9,12 @@
 // Frigate camera snapshots (a fresh cache-busted URL every 2 s) — is left
 // to the browser's default handling, so nothing is cached unbounded.
 
-const TABLET_CACHE = 'tablet-shell-v1';
+// v2: the shell cached under v1 may be an error page. fetch() does not
+// reject on 401 or 502 -- it resolves with the error response -- and the
+// old code cached whatever came back, so the 2026-11-28 outage wrote
+// nginx's "401 Authorization Required" into the cache *as the panel*.
+// Renaming the cache makes activate() below drop the poisoned copy.
+const TABLET_CACHE = 'tablet-shell-v2';
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -33,8 +38,14 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(req)
         .then((res) => {
-          const copy = res.clone();
-          caches.open(TABLET_CACHE).then((c) => c.put('/tablet.html', copy));
+          // Only a real page is worth keeping. A 401 is returned to the
+          // browser unchanged on purpose: that is what lets it put up the
+          // login prompt, and serving the cached shell instead is what
+          // produced a panel that looked loaded and was dead.
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(TABLET_CACHE).then((c) => c.put('/tablet.html', copy));
+          }
           return res;
         })
         .catch(() => caches.match('/tablet.html'))

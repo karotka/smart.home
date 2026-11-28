@@ -4,7 +4,11 @@
 //  - HTML pages          -> network-first with cache fallback (so kontroly jsou vždy live)
 //  - websocket / API     -> bypass
 
-const CACHE_VERSION = 'smarthome-v6';
+// v7: fetch() resolves with 401/502 responses instead of rejecting, and
+// the code below used to cache whatever came back -- so an outage could
+// write an error page into the cache as the page itself. Bumping the
+// version drops anything poisoned that way.
+const CACHE_VERSION = 'smarthome-v7';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const PAGE_CACHE = `${CACHE_VERSION}-pages`;
 
@@ -64,8 +68,10 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(req).then((cached) =>
         cached || fetch(req).then((res) => {
-          const copy = res.clone();
-          caches.open(STATIC_CACHE).then((c) => c.put(req, copy));
+          if (res.ok) {
+            const copy = res.clone();
+            caches.open(STATIC_CACHE).then((c) => c.put(req, copy));
+          }
           return res;
         })
       )
@@ -76,8 +82,14 @@ self.addEventListener('fetch', (event) => {
   // HTML pages -> network first, fallback to cache
   event.respondWith(
     fetch(req).then((res) => {
-      const copy = res.clone();
-      caches.open(PAGE_CACHE).then((c) => c.put(req, copy));
+      // A 401 or a 502 is passed through but never stored: the browser
+      // needs to see it to prompt for the login, and a cached copy of it
+      // would then be served in place of the page long after the server
+      // came back.
+      if (res.ok) {
+        const copy = res.clone();
+        caches.open(PAGE_CACHE).then((c) => c.put(req, copy));
+      }
       return res;
     }).catch(() => caches.match(req).then((c) => c || caches.match('/')))
   );

@@ -430,9 +430,19 @@
   .al-def.hit{ color:var(--ink); border-color:var(--edge); }
   .al-def.off{ opacity:.45; }
   .al-def .sev{ margin-left:auto; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--ink-faint); }
+
+  /* Shown only when the server refuses us for want of a login. It has to
+     read from across the room, because the panel otherwise looks merely
+     stale and waiting it out never helps. */
+  #authbar{ position:fixed; left:0; right:0; top:0; z-index:9999; display:none;
+            background:var(--crit); color:#fff; text-align:center;
+            padding:7px 10px; font-size:15px; font-weight:600;
+            letter-spacing:.01em; }
+  #authbar.on{ display:block; }
 </style>
 </head>
 <body>
+<div id="authbar">Nepřihlášeno – otevři panel.karotka.cz v prohlížeči a přihlas se</div>
 <div class="stage">
 
   <!-- top bar -->
@@ -743,9 +753,11 @@ var ws = { sock:null, connected:false,
     var proto = location.protocol === "https:" ? "wss" : "ws";
     this.sock = new WebSocket(proto + "://" + location.host + "/websocket");
     var self = this;
-    this.sock.onopen = function(){ self.connected = true; setConn(true);
+    this.sock.onopen = function(){ self.connected = true; setAuth(false);
+      setConn(true);
       poll(); if (self._t) clearInterval(self._t); self._t = setInterval(poll, 3000); };
     this.sock.onclose = function(){ self.connected = false; setConn(false);
+      checkAuth();
       setTimeout(function(){ ws.connect(); }, 1500); };
     this.sock.onerror = function(){ try{ self.sock.close(); }catch(e){} };
     this.sock.onmessage = function(ev){
@@ -1550,7 +1562,41 @@ function blindSet(id, val){ ws.send("blinds_command", {id:id, position:parseInt(
 /* ---------- connection status ---------- */
 function setConn(ok){
   gEl("connDot").className = "dot " + (ok?"ok pulse":"bad");
-  gEl("connTxt").textContent = ok ? "online" : "odpojeno – připojuji…";
+  gEl("connTxt").textContent = ok ? "online"
+                                  : (authBad ? "nepřihlášeno"
+                                             : "odpojeno – připojuji…");
+}
+
+/* ---------- unauthorized, as opposed to offline ----------
+   The websocket is refused with 401 when this browser holds no basic-auth
+   credentials for the origin, and on the installed PWA that is
+   indistinguishable from an outage: the shell comes from the
+   service-worker cache and everything behind it fails. The two look the
+   same and the remedy is not -- reconnecting fixes one and can never fix
+   the other -- so the panel has to say which it is. (2026-11-28: it
+   didn't, and a dead panel was read as a dead server.)
+
+   /tablet/version is the probe because it is tiny and behind the same
+   auth. A same-origin fetch sends the credentials if there are any, so a
+   401 back means there are none. */
+var authBad = false;
+var authLastCheck = 0;
+
+function setAuth(bad){
+  if (bad === authBad) return;
+  authBad = bad;
+  var b = gEl("authbar"); if (b) b.className = bad ? "on" : "";
+  setConn(false);
+}
+
+function checkAuth(){
+  var now = Date.now();
+  // The reconnect loop runs every 1.5 s; the probe must not.
+  if (now - authLastCheck < 15000) return;
+  authLastCheck = now;
+  fetch("/tablet/version", { cache:"no-store" })
+    .then(function(r){ setAuth(r.status === 401); })
+    .catch(function(){ /* genuinely offline — leave the verdict alone */ });
 }
 
 /* ---------- cameras ---------- */
