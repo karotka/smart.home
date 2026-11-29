@@ -81,6 +81,26 @@
       "catchup_min": 840,
       "action": "off",
       "targets": ["plug:bf9d83f5db5dbdde5dyhyi"]
+    },
+    {
+      "id": "venku_on",
+      "name": "Zásuvka venku zapnout",
+      "enabled": true,
+      "at": "16:00",
+      "days": "*",
+      "catchup_min": 120,
+      "action": "on",
+      "targets": ["plug:bf56ee0750c42e6b7coqvj"]
+    },
+    {
+      "id": "venku_off",
+      "name": "Zásuvka venku vypnout",
+      "enabled": true,
+      "at": "07:00",
+      "days": "*",
+      "catchup_min": 480,
+      "action": "off",
+      "targets": ["plug:bf56ee0750c42e6b7coqvj"]
     }
   ]
 }

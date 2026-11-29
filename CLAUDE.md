@@ -175,6 +175,20 @@ tabs), built as a fullscreen PWA on `panel.karotka.cz`. Served by `/tablet.html`
 `server_fastapi.py`; own manifest/service-worker (`manifest.tablet.json`, `sw-tablet.js`). Mobile
 pages keep their own separate templates.
 
+⚠ **A service worker must cache only `res.ok`.** `fetch()` does *not* reject on 401 or 502 — it
+resolves with the error response — so an unguarded `cache.put(req, res.clone())` writes nginx's
+"401 Authorization Required" into the cache *as the page*. That is what broke the panel on
+2026-11-28: the tablet looked loaded (shell from cache) and was dead (every `/websocket`, `/mqtt`
+and camera frame 401), and an installed fullscreen PWA cannot put up a basic-auth prompt the way a
+browser tab can. Both workers now guard with `if (res.ok)` and pass the error through untouched,
+which is what lets the browser ask for the login. A poisoned entry is dropped by **bumping the
+cache name** (`tablet-shell-v2`, `smarthome-v7`), because both `activate` handlers delete every
+cache that is not the current version. The panel also probes `/tablet/version` on socket close
+(at most once per 15 s) and shows a red "Nepřihlášeno" bar, so "no login" is told apart from "no
+network". Related: anything the PWA must fetch *before* a login — the manifests, `sw-tablet.js`,
+the icons — needs an `auth_basic off` exemption in `servers.conf/default`; `/manifest.json` was
+missing from that list until 2026-11-28.
+
 ## Temp sensors (ingest gotcha)
 ESP temp sensors do `GET /sensorTemp?id=&t=&h=&p=&v=&s=&r=` → the app builds a reading and
 publishes `home/temp/sensor/<id>` (retained) → `mqtt_bridge.py` (a plain python3 proc on .224,
