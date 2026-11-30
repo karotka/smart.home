@@ -1010,17 +1010,17 @@ only** — blinds from `[Blinds]` and plugs from `snapshot.json`.
   Hysteresis (hold `day_full` to SoC-15 / discharge ≤ `DAY_HP_DISCHARGE_MAX_A`) + a dwell throttle
   (`HEATING_SCHED_INTERVAL`, 300 s) stop clouds from flapping the profile; the evening/morning night
   flip is never throttled. Tunables: `NIGHT_HP_*` / `DAY_HP_*` / `HEATING_SCHED_INTERVAL`. State in
-  Redis `heating_sched_mode` (`night`/`morning`/`day_quiet`/`day_full`) + `heating_sched_ts`.
-- **Bathroom morning slot** (added 2026-10-19): a fourth schedule mode. Between 04:45 and
-  07:00 (`MORNING_SLOT_*`) the profile is `morning` → **37 °C** (target only), and
-  `__forceBathroomLoop` holds the bathroom port (sensor 10246875) open regardless of the
-  room's own vote — the bathroom sits above target all night, so the thermostat would never
-  open it, and the goal is a **warm floor from 05:00**, not an air temperature. Both halves
-  are required: opening the port on the night target circulates 33 °C water and warms
-  nothing. The lever if the floor isn't warm enough by 05:00 is `MORNING_SLOT_START_MIN` —
-  start earlier; the pump's own mode logic is not ours to turn up. Capped by `MORNING_MAX_ROOM_C` (28 °C). **Fails open** (falls back to the
-  thermostat) — deliberately the opposite of the garage gate below. State in Redis
-  `morning_slot_state`.
+  Redis `heating_sched_mode` (`night`/`day_quiet`/`day_full`) + `heating_sched_ts`.
+- ⚠ **The bathroom morning slot is gone** (owner, 2026-11-30 — *"sundej mi ten ranní boost …
+  teplota bude jen 32, to stačí"*). From 2026-10-19 to then, 04:45–07:00 was a fourth profile
+  (`morning`) that set 37 °C and had `__forceBathroomLoop` hold the bathroom port open against the
+  room's own vote, for a warm floor from 05:00. **Both halves were removed, not just the target**,
+  and that is the part to understand before re-adding anything: the forced loop existed only
+  because the water behind it was warm. On the 32 °C night target the flow is ~37 °C, so holding
+  the port open would circulate water the floor barely feels while overriding the thermostat and
+  taking flow from the other rooms — the trap `ENERGY_CONTROL.md` describes, arrived at from the
+  other direction. The night profile now runs straight through to 07:00. Redis `morning_slot_state`
+  is dead and was deleted. Git history has the code if the floor turns out to be missed.
 - **Garage gate** (`__gateGarage`, added 2026-10-19): the garage loop may only open when
   `solar_boost_active ∧ tank ≥ GARAGE_TANK_MIN_C` (55 °C, DPS 108) — the buffer is the first
   place surplus should go, and the garage is last in the queue behind uninsulated doors.

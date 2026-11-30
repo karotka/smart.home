@@ -409,15 +409,16 @@ it can get there from stored energy rather than off the grid at the worst hour
 of the night. That is exactly the kind of thing a horizon is for, and the
 reason an instantaneous rule cannot do this part.
 
-**Implemented 2026-10-19** as a fourth schedule mode rather than a forced
-valve, precisely because of the trap above. Between `MORNING_SLOT_START_MIN`
-(04:45) and `MORNING_SLOT_END_MIN` (07:00) the schedule reports `morning` and
-sets `MORNING_HP_TARGET` (37 °C, the same water the house uses by day),
-while `__forceBathroomLoop` holds the bathroom port open
-regardless of the room's own vote — which is the point, since the bathroom
-sits above its target most of the night and would otherwise never ask.
+**Implemented 2026-10-19, removed 2026-11-30** — see the note at the end of
+this section. It ran as a fourth schedule mode rather than a forced valve,
+precisely because of the trap above. Between `MORNING_SLOT_START_MIN` (04:45)
+and `MORNING_SLOT_END_MIN` (07:00) the schedule reported `morning` and set
+`MORNING_HP_TARGET` (37 °C, the same water the house used by day), while
+`__forceBathroomLoop` held the bathroom port open regardless of the room's own
+vote — which was the point, since the bathroom sits above its target most of
+the night and would otherwise never ask.
 
-Three details worth keeping:
+Three details worth keeping, because they outlive the implementation:
 
 - **The target only — never the mode** (owner, 2026-10-19). The pump runs its
   own mute/smart/strong logic and the schedule must not fight it; the night
@@ -425,14 +426,14 @@ Three details worth keeping:
   warm enough by 05:00 is `MORNING_SLOT_START_MIN` — start earlier, rather
   than ask the pump to work harder. This retired the mode writes every other
   profile had been making since the schedule was written.
-- **It fails open**, deliberately the opposite of the garage gate next to it.
-  If this breaks the bathroom reverts to its thermostat and the cost is one
+- **It failed open**, deliberately the opposite of the garage gate next to it.
+  If it broke, the bathroom reverted to its thermostat and the cost was one
   cool morning; the garage's failure mode costs a night of grid electricity,
   so that one fails closed. Same file, opposite defaults, because the two
-  mistakes are not the same size.
-- **A forced loop still needs a stop.** `MORNING_MAX_ROOM_C` (28 °C) caps it,
-  set far above the 24.5 that matters so it never interferes in normal
-  operation and only catches a stuck sensor.
+  mistakes are not the same size. The garage gate still works this way.
+- **A forced loop still needs a stop.** `MORNING_MAX_ROOM_C` (28 °C) capped it,
+  set far above the 24.5 that matters so it never interfered in normal
+  operation and only caught a stuck sensor.
 
 Verified against the live daemon before deployment: nothing forced at 04:30,
 the bathroom open from 04:45 to 06:59 with zero demand, released at 07:00; the
@@ -445,6 +446,21 @@ What this does not yet do is decide *when* to make the heat. It warms the
 buffer at 04:45 whatever the hour costs, which on a dark morning is grid
 electricity at the worst time. Pre-charging the buffer earlier, from stored
 energy, is the horizon problem above and still open.
+
+**Removed 2026-11-30** at the owner's request — *"sundej mi ten ranní boost co
+se dělá kvůli koupelně, teplota bude jen 32, to stačí"*. The last paragraph is
+why: it bought the warm floor with grid electricity at the most expensive hour
+of the night, every night, and the horizon that would have bought it from
+stored energy instead was never built.
+
+Both halves went together, which is the thing to re-read before anyone adds it
+back in a hurry. Dropping the target to 32 and keeping `__forceBathroomLoop`
+would be the trap above walked into from the other side: 32 °C return is ~37 °C
+flow, which the floor barely registers, so the forced loop would override the
+thermostat and take flow from rooms that are actually asking, for a floor that
+still reads neutral. If the floor turns out to be missed, the requirement is
+unchanged and still correct — it is the *implementation* that was too
+expensive, and the answer is the pre-charge, not the 04:45 boost.
 
 ### ⚠ Still open
 
