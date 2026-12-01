@@ -1,6 +1,6 @@
 # Fakturační elektroměr — odečty VT/NT
 
-Ruční odečty hlavního elektroměru, **2019-08-21 až 2026-11-02**, 72 záznamů.
+Ruční odečty hlavního elektroměru, **2019-08-21 až 2026-12-01**, 73 záznamů.
 Přeneseno 1. 12. 2026 z `~/Notebooks/Spotreba` na .224, kde to leželo
 **necommitnuté od prosince 2024** — tamní repo `karotka/Notebooks` má poslední
 commit 2024-12-15, ale `data.csv` se ručně dopisoval do května 2026.
@@ -37,7 +37,7 @@ Roční odběr **ze sítě** (interpolováno k 31. 12.):
 | 2023 | 448 | 4 182 | **4 630** | 90 % |
 | 2024 | 436 | 2 410 | **2 846** | 85 % |
 | 2025 | 658 | 3 040 | **3 698** | 82 % |
-| 2026 do 2. 11. | 402 | 1 777 | **2 179** | 82 % |
+| 2026 do 1. 12. | 534 | 2 586 | **3 120** | 83 % |
 
 Tři věci, které z toho jdou přečíst:
 
@@ -49,21 +49,58 @@ Tři věci, které z toho jdou přečíst:
   být počasí; ale je to stejným směrem jako nárůst spotřeby čerpadla, který
   popisuje `HEATING_OPTIMIZATION.md`.
 
-Letní měsíce ukazují, jak málo se bez topení odebírá:
+Rozsah mezi létem a topnou sezónou je u tohoto domu bezmála stonásobný:
 
 | období | dní | VT | NT | celkem | na den |
 |---|---|---|---|---|---|
 | 7. 5. → 1. 8. 2026 | 86 | 9 | 29 | **38** | 0,4 kWh |
 | 1. 8. → 2. 11. 2026 | 93 | 48 | 240 | **288** | 3,1 kWh |
+| 2. 11. → 1. 12. 2026 | 29 | 132 | 809 | **941** | 32,4 kWh |
 
-Druhý řádek sedí na střídače nezávisle: `gridPowerIn` dává za říjen 2026
+Prostřední řádek sedí na střídače nezávisle: `gridPowerIn` dává za říjen 2026
 183 kWh, takže na srpen a září zbývá ~105 kWh za 61 dní. Dvě různá měřidla,
 stejný výsledek.
 
-⚠ **2026 ještě není hotový rok.** Do 2. 11. je na 2 179 kWh, ale samotný
-listopad podle střídačů natáhl 783 kWh — tedy víc než celý srpen až říjen
-dohromady. Tam začíná letošní topná sezóna a to je přesně to, co řeší
-`HEATING_OPTIMIZATION.md`.
+U listopadu už to tak čisté není — viz níž.
+
+## Listopad 2026 rozpadlý po dnech
+
+Z `invertor.invertor_daily` (**`GROUP BY devNumber`**, jinak dostaneš jen
+jeden střídač) a z `hp.power`, za 2. 11. – 30. 11. 2026:
+
+| | kWh |
+|---|---|
+| odběr ze sítě podle střídače | 766 |
+| výroba FVE | 565 |
+| na výstupu střídače (spotřeba domu) | 1 247 |
+| z toho tepelné čerpadlo | **581** |
+
+Čerpadlo je tedy **47 % spotřeby domu** a asi tři čtvrtiny toho, co projde
+sítí. Pro srovnání loni: listopad 2025 vzal 394 kWh TC při průměrných 3,2 °C
+venku, letos 580 kWh při 2,7 °C. Půl stupně nevysvětlí +47 % — vysvětluje to
+krb, který loni odtápěl 44 % hodin a letos 25 % (detail v
+`HEATING_OPTIMIZATION.md`).
+
+⚠ **Elektroměr a střídač se v listopadu rozešly o ~150 kWh.** Měřidlo dává
+941 kWh za 2. 11. – 1. 12., střídač 766 kWh za 2. 11. – 30. 11. plus 22 kWh
+za rozjezd 1. 12., tedy 788. V říjnu si přitom odpovídaly. Rozdíl časově
+přesně padá na 27.–30. 11., kdy spotřeba nad rámec čerpadla skočila na
++36 / +55 / +39 / +25 kWh/den proti zbytku měsíce — to je nabíjení
+elektromobilu (28. a 29. 11. byla sobota a neděle). Jsou dvě vysvětlení a
+z těchto dat se nerozhodnou:
+
+- část nabíjení jde mimo střídač (přímá větev ze sítě), takže ji
+  `gridPowerIn` nevidí, ale fakturační měřidlo ano;
+- nebo střídač při vysokém zatížení přepne do bypassu a průchozí energii
+  nepočítá.
+
+Vlastní měřič na auto, který je naplánovaný v `HEATING_OPTIMIZATION.md` (T3),
+to rozsoudí. Do té doby **neodečítej spotřebu auta z rozdílu těch dvou
+měřidel** — nevíš, co přesně ten rozdíl je.
+
+⚠ **2026 ještě není hotový rok.** Do 1. 12. je na 3 120 kWh; prosinec 2025
+sám vzal 870 kWh (32,2 kWh/den, téměř identicky jako letošní listopad), takže
+rok skončí kolem 4 000 kWh — o desetinu výš než 2025.
 
 ## ❓ Nesrovnalost v datech, leden–únor 2026
 
