@@ -83,34 +83,49 @@ zisky 1200 W  ->  H = 198 W/K
 ### Kontrola z půdorysu
 
 Vytápěná zóna 167,8 m² (Obývák+Kuchyň, Petr, Holky, Ložnice, Kluci, Koupelna,
-chodby a drobné místnosti). Obvod: 37,3 m do venku, 16,9 m k nevytápěnému
-pásu na severu, 11,7 m ke garáži, světlá výška 2,7 m, okna odhadem 25 m².
+chodby a drobné místnosti). Světlá výška 2,7 m. Obvod:
 
-| obálka „dnešní standard" + větrání | H |
-|---|---|
-| 0,3 ACH | 158 W/K |
-| **0,4 ACH** | **173 W/K** ← sedí na měření |
-| 0,5 ACH | 188 W/K |
+| | délka | |
+|---|---|---|
+| do venkovního vzduchu | 37,3 m | |
+| **k ploše 45,9 m²** | **16,9 m** | **venkovní terasa** (majitel, 1. 12. 2026) |
+| ke garáži | 11,7 m | temperovaná na 9–13 °C |
 
-Konstrukce tedy odpovídá dnešnímu standardu (nezateplený dům by měl ~480 W/K
-a nešel by vytopit 32 °C vodou), ale **větrání je vyšší než učebnicové
-minimum** — což u domu s krbem dává smysl, otevřené ohniště si bere spalovací
-vzduch z místnosti.
+Terasa je **venku**, ne nevytápěný nárazník uvnitř obálky, takže těch 16,9 m
+stěny se počítá jako plná venkovní stěna. Plocha 45,9 m² do vytápěné zóny
+nevstupuje a 167,8 m² zůstává.
 
-Rozpad ztráty při 0,4 ACH:
+| okna | větrání | H |
+|---|---|---|
+| 25 m² | 0,40 ACH | 177 W/K |
+| **32 m²** | **0,30 ACH** | **168 W/K** |
+| 32 m² | 0,35 ACH | 175 W/K ← sedí na měření |
+| 40 m² | 0,30 ACH | 175 W/K ← sedí na měření |
+
+Konstrukce odpovídá dnešnímu standardu — nezateplený dům by měl ~480 W/K
+a nešel by vytopit 32 °C vodou. Po opravě terasy sedí měřených 180 W/K na
+**normální větrání kolem 0,3 ACH**, nikoli na zvýšené.
+
+⚠ Dřívější verze tohohle dokumentu z toho vyvozovala, že krb zvedá výměnu
+vzduchu, protože si bere spalovací vzduch z místnosti. Fyzikálně to platit
+může, ale **k vysvětlení naměřených čísel to potřeba není** — mezeru zavřela
+terasa. Neberte to jako zjištěné.
+
+Rozpad ztráty (okna 32 m², 0,30 ACH):
 
 ```
-větrání       62 W/K  ████████████  36 %
-podlaha       29 W/K  ██████        17 %
-okna          28 W/K  ██████        16 %
-střecha       28 W/K  ██████        16 %
-stěny         17 W/K  ███           10 %
-k nevyt./gar. 10 W/K  ██             6 %
+větrání       46 W/K  ████████  28 %
+okna          35 W/K  ██████    21 %
+podlaha       29 W/K  █████     18 %
+střecha       28 W/K  █████     17 %
+stěny         25 W/K  ████      15 %
+do garáže      4 W/K  █          2 %
 ```
 
-⚠ **Otevřená otázka:** plocha 45,9 m² vpravo nahoře v půdorysu je brána jako
-nevytápěná (nemá čidlo ani větev rozdělovače). Pokud vytápěná je, absolutní
-H zůstane, ale měrná spadne na 0,84 W/m²K a obálku je třeba přepočítat.
+❓ Plocha oken je odhad z rastru půdorysu. Terasová stěna skoro jistě nese
+prosklené dveře, takže 32–40 m² je pravděpodobnější než původních 25.
+Skutečné rozměry by rozpad zpřesnily; na celkovou ztrátu vliv nemají, ta je
+změřená.
 
 ---
 
@@ -201,6 +216,11 @@ v zářijové sérii výpadků odnesla přesně tohle.
 - sezóna 2025/26: −121 kWh (5 %)
 - říjen+listopad 2026: −81 kWh (9 %)
 
+ℹ Oprava terasy (kap. 2) křivkou **nehýbe**. Křivka se odvozuje z *naměřené*
+H a z plochy podlahy, ne z modelu obálky; terasa přerovnala jen to, kde
+uvnitř modelu ztráta sedí. Potřebná teplota vody při dané venkovní teplotě
+zůstává stejná.
+
 Vedlejší přínos: nižší voda = ventily zůstanou otevřené déle místo cyklování
 (teď čerpadlo běží 53 % času). Delší klidný běh na nižší frekvenci je pro
 kompresor lepší než časté starty.
@@ -227,7 +247,7 @@ je to odstranění latentního rizika.
 
 ---
 
-### T3 — Zapisovat stav krbu a počítadlo kWh
+### T3 — Zapisovat stav krbu, počítadlo kWh a měřič auta
 
 **Proč.** Krb je po čerpadle druhý největší zdroj tepla v domě a nikde se
 nezapisuje. Bez něj se nedá spočítat ztráta (viz kapitola 3), nedá se
@@ -240,9 +260,20 @@ rekonstrukci z teploty obýváku.
    `control_state`.
 2. Zapisovat **DPS 17** z „TČ switch" (kumulativní kWh, teď 251) — je to
    nezávislá kontrola proti integraci `hp.power` a přežije výpadek démona.
+3. **Měřič elektromobilu** (majitel ho pořizuje, 1. 12. 2026). Až bude,
+   zavést ho stejnou cestou jako čerpadlo, ať „ostatní" v denní bilanci
+   konečně něco znamená. Podle nabíjecího výkonu:
+   - **do 3,7 kW ze zásuvky** → Tuya měřicí zásuvka, úplně stejný vzor jako
+     „TČ switch": DPS 19 = okamžitý výkon (0,1 W), 18 = proud, 20 = napětí,
+     17 = kumulativní kWh. Zapadne do stávajícího pipeline beze změny.
+   - **7,4 nebo 11 kW z wallboxu** → Tuya zásuvka nestačí (16 A). Použít
+     DIN elektroměr na RS485 a **recyklovat řetězec z `gridmeter/`** — ESP32
+     + MAX485, 9600 8E1. `gridmeter/probe.py` prohledává adresy, takže
+     druhý elektroměr na téže lince najde sám; stačí jiná Modbus adresa.
 
 **Jak ověřit.** Po týdnu musí `fire_active` sedět na večerní špičku
-20:00–00:00 a ráno být nula.
+20:00–00:00 a ráno být nula. U auta musí součet jeho měřiče a TČ sedět
+na „spotřebu domu" minus zbytek.
 
 ---
 
@@ -274,7 +305,9 @@ den            dům    TC  ostatní  ze sítě
 ```
 
 ❓ 27. a 28. 11. mají stejný podpis, ale majitel uvádí jen neděli a pondělí.
-Potřeba ověřit, co to bylo — 28. 11. byl zároveň den výpadku sítě.
+Potřeba ověřit, co to bylo — 28. 11. byl zároveň den výpadku sítě. **Vlastní
+měřič auta (T3) tuhle otázku do budoucna zavře**; tahle tabulka je
+rekonstrukce z rozdílu, ne měření.
 
 **Fyzikální strop.** Deska uklidí **5,3 kWh/K** (150 m², 70 mm potěru):
 swing 1 K = 5 kWh = 2,5 h zimního provozu, 2 K = 11 kWh = 5 h. Při lednových
@@ -286,7 +319,8 @@ noční nula.
 - loňský „noční" vzorec byl krb, takže empirický důkaz pro posun chybí
 - v solárním okně jsou teď dva zákazníci (TČ a auto) a bez pravidla priority
   by si lezly do zelí
-- `fire_active` z T3 je vstup, který tahle úloha potřebuje
+- `fire_active` i měřič auta z T3 jsou vstupy, které tahle úloha potřebuje —
+  priorita přebytku se nedá psát proti spotřebě, která se jen odhaduje
 
 Až budou, navrhnout pravidlo priority přebytku: **baterie → auto → deska →
 garáž**, s tím, že deska se smí nabíjet nad křivku jen v okně, kdy je
@@ -330,6 +364,7 @@ musí se změřit po nasazení. Proto experiment, ne doporučení.
 | stav krbu | ztráta i vyhodnocení úprav | T3 |
 | `control_state` před 14. 10. 2026 | srovnání sezón po místnostech | nic, jen čas |
 | `gridPowerIn` před říjnem 2026 | srovnání odběru ze sítě s loňskem | nic, jen čas |
+| měření spotřeby auta | „ostatní" v denní bilanci nic neznamená | T3, měřič je objednaný |
 | měření spirály TUV | 2,5 kW schované v „ostatní" | už vedeno zvlášť |
 
 Z toho **kalorimetr je ta jediná investice, která se vyplatí hned**. Je to
