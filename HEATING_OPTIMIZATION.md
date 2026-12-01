@@ -35,6 +35,7 @@ Tři věci k implementaci, seřazeno podle poměru přínos/riziko:
 | teploty místností | `invertor.sensor`, pole `sensorId` | 9 čidel, hodinové průměry |
 | ventily rozdělovače | `invertor.control_state.manifold_*` | **až od 14. 10. 2026** |
 | spotřeba domu / síť / FVE | `invertor.invertor_daily` | ⚠ taguje se `devNumber` = `first`/`second`, **nutno sečíst oba** |
+| odběr ze sítě, 2019–2026 | `elektromer/data.csv` | ruční odečty fakturačního měřidla, VT/NT — jediná nezávislá a fakturačně platná řada, viz `elektromer/README.md` |
 
 ⚠ `gridPowerIn` se zapisuje teprve od října 2026. Srovnání odběru ze sítě
 s loňskem **nejde** a nikdo ať ho nedělá.
