@@ -58,11 +58,11 @@ Rozsah mezi létem a topnou sezónou je u tohoto domu bezmála stonásobný:
 | 1. 8. → 2. 11. 2026 | 93 | 48 | 240 | **288** | 3,1 kWh |
 | 2. 11. → 1. 12. 2026 | 29 | 132 | 809 | **941** | 32,4 kWh |
 
-Prostřední řádek sedí na střídače nezávisle: `gridPowerIn` dává za říjen 2026
-183 kWh, takže na srpen a září zbývá ~105 kWh za 61 dní. Dvě různá měřidla,
-stejný výsledek.
-
-U listopadu už to tak čisté není — viz níž.
+⚠ **Tyhle řádky jsou intervaly, ne měsíce.** Prostřední končí 1. 8., poslední
+2. 11. — takže v něm jsou i 1. a 2. listopadu, a to je při 22 kWh/den asi
+45 kWh z těch 288. Rozdělení po měsících je v `web/energy_monthly.py`; dává
+srpen ~14, září ~13, říjen ~216 kWh. Srpen a září se 1090 a 957 kWh výroby
+opravdu ze sítě skoro nebraly.
 
 ## Listopad 2026 rozpadlý po dnech
 
@@ -82,22 +82,38 @@ venku, letos 580 kWh při 2,7 °C. Půl stupně nevysvětlí +47 % — vysvětlu
 krb, který loni odtápěl 44 % hodin a letos 25 % (detail v
 `HEATING_OPTIMIZATION.md`).
 
-⚠ **Elektroměr a střídač se v listopadu rozešly o ~150 kWh.** Měřidlo dává
-941 kWh za 2. 11. – 1. 12., střídač 766 kWh za 2. 11. – 30. 11. plus 22 kWh
-za rozjezd 1. 12., tedy 788. V říjnu si přitom odpovídaly. Rozdíl časově
-přesně padá na 27.–30. 11., kdy spotřeba nad rámec čerpadla skočila na
-+36 / +55 / +39 / +25 kWh/den proti zbytku měsíce — to je nabíjení
-elektromobilu (28. a 29. 11. byla sobota a neděle). Jsou dvě vysvětlení a
-z těchto dat se nerozhodnou:
+## Střídač čte systematicky nízko, a není to závada
 
-- část nabíjení jde mimo střídač (přímá větev ze sítě), takže ji
-  `gridPowerIn` nevidí, ale fakturační měřidlo ano;
-- nebo střídač při vysokém zatížení přepne do bypassu a průchozí energii
-  nepočítá.
+`gridPowerIn` z měničů **není měřidlo** — je to energetická bilance zavřená
+z druhé strany (`load + do baterie − FVE`, viz `invertor/aggregate.py`).
+Porovnané proti tomuhle měřidlu na 25 měsících, kde odečty padají na konce
+měsíců, čte **o 9–26 % nízko**, medián asi −15 %:
 
-Vlastní měřič na auto, který je naplánovaný v `HEATING_OPTIMIZATION.md` (T3),
-to rozsoudí. Do té doby **neodečítej spotřebu auta z rozdílu těch dvou
-měřidel** — nevíš, co přesně ten rozdíl je.
+| měsíc | měřidlo | gridPowerIn | |
+|---|---|---|---|
+| 1/2024 | 762 | 671 | −12 % |
+| 11/2024 | 581 | 502 | −14 % |
+| 1/2025 | 759 | 669 | −12 % |
+| 11/2025 | 705 | 641 | −9 % |
+| 1/2026 | 1034 | 893 | −14 % |
+| 10/2026 | 216 | 183 | −15 % |
+| 11/2026 | 952 | 783 | −18 % |
+
+Ty tři velké termy se měří různými přístroji a ztráty zůstanou v jejich
+rozdílu — proto ten podstřel. V přechodových měsících je to ještě horší
+(3/2024 +41 %, 4/2024 −89 %), protože při velké výrobě je odběr ze sítě
+malý zbytek dvou velkých čísel.
+
+⚠ **Takže se tím nedá nic cross-checkovat.** Dřív tu stálo, že listopad 2026
+ukázal rozdíl ~150 kWh proti měřidlu a že to časově sedí na nabíjení auta,
+zatímco v říjnu si měřidla odpovídala. **Obojí bylo špatně.** Říjnová
+„shoda" vznikla srovnáním `gridPowerIn` za jeden měsíc proti měřidlu za
+interval srpen–listopad; a listopadových −18 % je přesně ta obvyklá
+odchylka, ne nález. **Nic neukazuje na to, že by část odběru šla mimo
+střídač.** Spotřeba auta je vidět ve vlastní zátěži střídače — 27.–30. 11.
+2026 skočila nad čerpadlo o +36 / +55 / +39 / +25 kWh/den — čili auto se
+nabíjí přes střídač. Vlastní měřič na auto (T3 v `HEATING_OPTIMIZATION.md`)
+má pořád smysl, ale kvůli rozdělení spotřeby, ne kvůli téhle domněnce.
 
 ⚠ **2026 ještě není hotový rok.** Do 1. 12. je na 3 120 kWh; prosinec 2025
 sám vzal 870 kWh (32,2 kWh/den, téměř identicky jako letošní listopad), takže
@@ -115,11 +131,24 @@ počítadla nejde. Jeden z těch dvou řádků je špatně opsaný:
 2026-03-31   NT 21077    (+677)
 ```
 
-Z dat to nerozsoudím a nehádám. Čerpadlo jelo v lednu i únoru prakticky
-stejně (494 a 499 kWh podle `hp.power`), takže rovnoměrné rozdělení by
-odpovídalo lednovému stavu kolem 20 000 — jenže pak vychází březen (+677)
-vyšší než oba, a to při sílícím slunci nesedí. Je potřeba se podívat na
-vyúčtování.
+**Rozsouzeno 1. 12. 2026: podezřelý je ten únorový řádek.** Součet ledna až
+března z měřidla je 1814 kWh a na rekonstrukci z měničů sedí (1034 + 655 +
+81 = 1770, při obvyklém podstřelu −15 %). Nesedí jen **rozdělení**: březen
+by podle měřidla vzal 754 kWh, ale měničová bilance mu dává 70 kWh — a to
+při 1103 kWh výroby FVE a 980 kWh spotřeby domu. Březen s takovou výrobou
+nemůže vzít ze sítě 754 kWh; duben vzal 36. Leden naopak sedí na −14 %
+přesně jako každý jiný leden.
+
+To ukazuje na **28. 2. 2026, NT 20400**. Pokud by tam mělo být ~21040,
+vyjde únor na ~597 kWh NT a březen na ~37 — a obojí sedí. Prohozené
+`10`/`04` je přesně ten typ chyby, co se stane při přepisu.
+
+⚠ **Neopraveno.** Certifikované měřidlo je pravda a tohle je odvozený
+argument, ne odečet. Je potřeba se podívat na vyúčtování. Do té doby to
+`energy_monthly.py` značí: interval s klesajícím krokem vypadne celý (únor
+nemá sloupec sítě vůbec) a **oba sousední intervaly se značí jako sporné**
+(`susp`, na panelu červeně) — protože ten špatný řádek ohraničuje i interval
+ze své druhé strany.
 
 **Roční součty to neovlivňuje** — ty závisí jen na krajních odečtech, a
 chyba je uvnitř úseku. Nespolehlivé je jen rozdělení mezi leden a únor 2026.
