@@ -175,6 +175,66 @@ tabs), built as a fullscreen PWA on `panel.karotka.cz`. Served by `/tablet.html`
 `server_fastapi.py`; own manifest/service-worker (`manifest.tablet.json`, `sw-tablet.js`). Mobile
 pages keep their own separate templates.
 
+### Solár → Měsíce is a stack, and the grid half is the billing meter
+Added 2026-12-01. The monthly mode of the panel's solar chart used to draw PV
+production alone; it is now a stack — harvested PV at the bottom, **what the
+certified billing meter charged for** on top — so the bar is the month's whole
+electricity and the split says where it came from. Built by
+`web/energy_monthly.py` (`methods.energy_months`, fetched over the WebSocket on
+each switch into Měsíce, not polled: the series only moves when a reading is
+typed in).
+
+⚠ **Do not draw `gridPowerIn` here.** It is the house energy balance closed from
+the other side (`load + into_battery - PV`, see `invertor/aggregate.py`) and it
+reads **9–26 % under the meter** — November 2026 783 against 941 kWh, January
+2026 893 against 1034. The owner's own framing, and the right one: the
+certified meter is where the truth is. `gridPowerIn` is used for the *daily
+shape* inside a reading interval and for the dotted comparison tick, never as
+the quantity.
+
+**How irregular readings become months.** The meter gives exact totals per
+interval; InfluxDB gives the shape inside one. Each interval's measured kWh is
+spread over its days in proportion to that day's reconstructed import and the
+days are summed per month, so **the interval total is exact whatever the
+weights do** and only the reconstruction's day-to-day shape is used. Two things
+that are not obvious:
+- **A reading dated `d` is the state at the END of `d`**, so the interval is
+  `(d0, d1]`. With the other convention every month-end pair straddles a
+  boundary and the 16 months of 2023-12…2025-03 that are genuinely exact get
+  marked as allocations for the sake of one day.
+- **`DAILY_FLOOR_KWH` (0.4) is load-bearing.** The balance clips to zero on a
+  sunny day but the meter still turns — 38 kWh over the 86 days to 1 August
+  2026, every one of which reconstructs as 0. Without the floor all 38 kWh land
+  on whichever day had a cloud.
+
+Provenance per month is in the payload and on the chart, because an allocation
+must never pass for a reading: `mer` bounded by real readings (drawn solid),
+`roz` split out of a longer interval (**hatched**), `lin` split with no InfluxDB
+to weight it (pre-2023-11-26), `susp` **red** — bounded by a reading adjacent to
+a descending counter step. Annual grid totals reproduce the certified figures
+exactly (2024 → 2846 kWh, 2025 → 3698), which is the check worth re-running
+after touching any of this.
+
+⚠ **The readings reach the panel through InfluxDB, not the file.** The master is
+`elektromer/data.csv`, but the container bind-mounts only `web/`, so
+`elektromer/to_influx.py` pushes them to measurement **`elektromer`** (db
+`invertor`, fields `vt`/`nt`, counter *states*). **Run it after adding a
+reading** — it is not on a timer yet. Points are keyed at **UTC midnight** on
+purpose: the reading is a date, not a moment, and local midnight lands at 23:00
+the previous day in CET, which puts every `time[:10]` reader a day out.
+
+⚠ **`invertor_daily.gridPowerIn` before October 2026 was backfilled on
+2026-12-01** by re-running `aggregate.py --mode=daily` over 2023-11-26…2026-09-30
+from the raw `invertor` series (~1040 days, ~12 min), then `--mode=monthly` for
+every month. The other columns were recomputed from the same raw rows and moved
+by 1–2 % — except October figures, which were plainly stale before (Oct 2025
+house 823 → 1031 kWh; daily and monthly now agree to the gram). Two orphan
+`invertor_monthly` rows stamped at local midnight (`2024-09-30T23:00`,
+`2025-09-30T23:00`) were deleted; `dropMonthlyRows` cannot reach them because it
+only clears the label day. **Read the row on the 1st, never "the larger of the
+two"** — for September 2025 the orphan was the larger (986.6 against the correct
+936.1).
+
 ⚠ **A service worker must cache only `res.ok`.** `fetch()` does *not* reject on 401 or 502 — it
 resolves with the error response — so an unguarded `cache.put(req, res.clone())` writes nginx's
 "401 Authorization Required" into the cache *as the page*. That is what broke the panel on
