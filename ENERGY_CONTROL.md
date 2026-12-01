@@ -462,6 +462,23 @@ still reads neutral. If the floor turns out to be missed, the requirement is
 unchanged and still correct — it is the *implementation* that was too
 expensive, and the answer is the pre-charge, not the 04:45 boost.
 
+### Measured heat loss, and the fireplace
+
+**See `HEATING_OPTIMIZATION.md`** (1 Dec 2026) for the measured heat loss of
+the house and the implementation tickets that come out of it. Two results
+from it belong here, because they contradict things this document assumes:
+
+- **H ≈ 180 W/K**, not the ~100 W/K used in the bathroom section above. That
+  figure was a guess; this one is measured over a heating season and
+  cross-checked against the floor plan. Every "what is a degree worth"
+  calculation in this document is therefore low by about a factor of two.
+- **The owner heats with wood as well**, on 44 % of the heating hours in
+  2025/26 and 25 % in 2026/27, worth ~1.9 MWh a season. It is detectable as
+  `obyvak > 25 °C` and nothing else in the house has that evening profile.
+  Any energy balance that counts only the heat pump underestimates the loss,
+  and any comparison between seasons is really a comparison of how much wood
+  was burned.
+
 ### ⚠ Still open
 
 1. What is a battery cycle worth (degradation cost per kWh)?
