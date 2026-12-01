@@ -150,6 +150,31 @@
   .sc-bar .sv{ writing-mode:vertical-rl; transform:rotate(180deg); color:#fff; font-size:12px; font-weight:700;
     margin-bottom:6px; font-variant-numeric:tabular-nums; white-space:nowrap; text-shadow:0 1px 2px rgba(0,0,0,.7); }
   .sc-empty{ color:var(--ink-faint); font-size:12px; display:grid; place-items:center; height:100%; width:100%; }
+  /* Months mode is a stack: what the array harvested at the bottom, what the
+     meter billed on top, so the bar is the month's whole electricity and the
+     split is where it came from. */
+  .sc-bar.stack{ background:transparent; flex-direction:column; justify-content:flex-end; }
+  .sc-seg{ width:100%; display:flex; align-items:flex-end; justify-content:center; min-height:0; }
+  .sc-seg.pv{ background:var(--pv); }
+  .sc-seg.grid{ background:var(--accent-dim); border-radius:2px 2px 0 0; }
+  /* A month whose figure was divided out of a longer reading is hatched, so
+     an allocation never passes for something read off the meter. */
+  .sc-seg.grid.roz{ background-image:repeating-linear-gradient(135deg,
+      rgba(255,255,255,.22) 0 3px, transparent 3px 7px); }
+  .sc-seg .sv{ color:#10182a; text-shadow:none; }
+  .sc-seg.grid .sv{ color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
+  .sc-axis{ flex:0 0 auto; display:flex; gap:3px; }
+  .sc-axis span{ flex:1 1 0; min-width:0; text-align:center; font-size:10px; font-weight:600;
+    color:var(--ink-faint); font-variant-numeric:tabular-nums; }
+  .sc-axis span.jan{ color:var(--ink-dim); }
+  .sc-key2{ flex:0 0 auto; display:flex; gap:13px; font-size:10px; color:var(--ink-faint); }
+  .sc-key2 i{ display:inline-block; width:13px; height:8px; margin-right:4px; vertical-align:-1px;
+    border-radius:2px; }
+  .sc-key2 i.k-pv{ background:var(--pv); }
+  .sc-key2 i.k-grid{ background:var(--accent-dim); }
+  .sc-key2 i.k-roz{ background:var(--accent-dim);
+    background-image:repeating-linear-gradient(135deg,
+      rgba(255,255,255,.3) 0 3px, transparent 3px 7px); }
   /* forecast mode reuses the chart slot, but as a curve rather than bars */
   .sc-bars.curve{ display:block; position:relative; }
   .fc-svg{ width:100%; height:100%; display:block; }
@@ -552,6 +577,14 @@
               <button id="scFcast" onclick="solMode('fcast')">Předpověď</button>
             </span></div>
           <div class="sc-bars" id="solChart"><div class="sc-empty">načítám…</div></div>
+          <!-- Only the months mode uses these: a month label per bar, and a
+               key for the stack. Hidden in the other two modes. -->
+          <div class="sc-axis" id="scAxis" hidden></div>
+          <div class="sc-key2" id="scKey" hidden>
+            <span><i class="k-pv"></i>sklizeno z FVE</span>
+            <span><i class="k-grid"></i>ze sítě — fakturační měřidlo</span>
+            <span><i class="k-roz"></i>rozpočteno mezi měsíce</span>
+          </div>
         </div>
         </div>
       </div>
@@ -791,6 +824,7 @@ function route(router, res){
   else if (router === "blinds_load")    renderBlinds(res.blinds);
   else if (router === "blinds_command") applyBlind(res);
   else if (router === "alerts_status")  renderAlerts(res);
+  else if (router === "energy_months")  { energyMonths = res; drawSolChart(); }
 }
 
 /* ---------- renderers ---------- */
@@ -944,6 +978,19 @@ function renderEnergy(d){
 
 /* ---------- solar production chart (14 days / months / forecast, live via MQTT) ---------- */
 var solarDaily = [], solarMonthly = [], solChartMode = "days", fcast = null;
+/* Months mode: the full monthly series from methods.energy_months — harvested
+   PV, house consumption, heat pump, and what the certified billing meter
+   charged for. Fetched over the WebSocket rather than taken from the MQTT
+   monthly feed, which carries PV alone.
+
+   ⚠ The grid half is the **meter**, not the inverters' `gridPowerIn`. That
+   second number is an energy balance (`load + into_battery - PV`) and comes
+   out 14-26 % under the meter, so it is not what gets drawn. Where one
+   reading spans several months the meter's exact total is divided between
+   them and the bar is hatched: the division is an estimate, the total it
+   divides is not. See web/energy_monthly.py. */
+var energyMonths = null;
+var EM_BARS = 13;
 function solMode(m){
   solChartMode = m;
   gEl("scDays").classList.toggle("active",   m === "days");
@@ -951,6 +998,9 @@ function solMode(m){
   gEl("scFcast").classList.toggle("active",  m === "fcast");
   gEl("scTot").hidden   = (m === "fcast");
   gEl("scFcTot").hidden = (m !== "fcast");
+  // Re-ask on every switch into months: the series only moves when a meter
+  // reading is typed in, and that happens while the panel is up.
+  if (m === "months") ws.send("energy_months", {});
   drawSolChart();
 }
 function updateSolTotals(){
@@ -964,8 +1014,15 @@ function updateSolTotals(){
 }
 function drawSolChart(){
   var el = gEl("solChart"); if (!el) return;
+  var axis = gEl("scAxis"), key = gEl("scKey");
+  var stacked = (solChartMode === "months" && energyMonths
+                 && energyMonths.months && energyMonths.months.length);
+  axis.hidden = !stacked;
+  key.hidden  = !stacked;
   if (solChartMode === "fcast"){ drawForecast(el); return; }
   el.className = "sc-bars";
+  if (stacked){ drawMonthStack(el, axis); return; }
+
   var data = (solChartMode === "months") ? solarMonthly : solarDaily;
   if (!data || !data.length){ el.innerHTML = '<div class="sc-empty">bez dat</div>'; return; }
   var n = data.length, max = Math.max.apply(null, data.concat([0.1]));
@@ -979,6 +1036,41 @@ function drawSolChart(){
   el.innerHTML = bars;
   var t = gEl("scTitle");
   if (t) t.textContent = (solChartMode === "months" ? "Výroba · měsíce" : "Výroba · 14 dní") + " · max " + f1(max) + " kWh";
+}
+
+/* Stacked months: PV harvest + billed grid import = the month's electricity.
+   A month with no grid figure (the meter's own transcription error in
+   February 2026, which is deliberately not repaired by guesswork) draws its
+   PV half and nothing on top — a gap, which is the honest shape for it. */
+function drawMonthStack(el, axis){
+  var rows = energyMonths.months.slice(-EM_BARS);
+  var max = 1;
+  rows.forEach(function(r){ max = Math.max(max, (r.pv || 0) + (r.grid || 0)); });
+  var bars = "", lbl = "", kwh = function(v){ return Math.round(v); };
+  for (var i = 0; i < rows.length; i++){
+    var r = rows[i], pv = r.pv || 0, grid = r.grid || 0, tot = pv + grid;
+    var h = Math.max(3, tot / max * 100);
+    var tip = r.m + " · FVE " + kwh(pv) + " + síť " + kwh(grid) + " = " + kwh(tot) + " kWh"
+            + (r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "");
+    var seg = "";
+    if (grid > 0)
+      seg += '<div class="sc-seg grid' + (r.grid_src && r.grid_src !== "mer" ? " roz" : "")
+           + '" style="flex:' + grid.toFixed(1) + ' 1 0"><span class="sv">' + kwh(grid) + '</span></div>';
+    if (pv > 0)
+      seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0"></div>';
+    bars += '<div class="sc-bar stack' + (i === rows.length - 1 ? " last" : "")
+          + '" style="height:' + h.toFixed(1) + '%" title="' + tip + '">' + seg + '</div>';
+    var mm = r.m.slice(5);
+    lbl += '<span' + (mm === "01" ? ' class="jan"' : '') + '>'
+         + (mm === "01" ? r.m.slice(2, 4) : String(parseInt(mm, 10))) + '</span>';
+  }
+  el.innerHTML = bars;
+  axis.innerHTML = lbl;
+  var gr = 0, pvs = 0;
+  rows.forEach(function(r){ gr += r.grid || 0; pvs += r.pv || 0; });
+  var t = gEl("scTitle");
+  if (t) t.textContent = "FVE + síť · " + rows.length + " měsíců · FVE "
+      + f1(pvs / 1000) + " MWh, síť " + f1(gr / 1000) + " MWh";
 }
 
 /* Forecast mode — expected production for today + tomorrow, with what was

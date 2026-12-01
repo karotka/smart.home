@@ -1,0 +1,306 @@
+"""Monthly energy series for the panel: where the electricity went, and what
+the meter billed for it.
+
+Four series, and they are **not** the same kind of number:
+
+| series   | source                          | what it is |
+|----------|---------------------------------|------------|
+| `house`  | `invertor_monthly.outputPowerActive` | measured at the inverter output |
+| `hp`     | `hp.hp_hourly.power`            | measured by the heat pump's own Tuya meter |
+| `pv`     | `invertor_monthly.solarPowerIn` | measured (reconstructed for the hidden MPPT) |
+| `grid`   | the billing meter + allocation  | **measured over intervals**, split inside them |
+
+The first three come straight out of InfluxDB and need nothing explained. The
+fourth is the interesting one, and the reason this module exists.
+
+## Why grid import needs a construction at all
+
+There is no meter on the supply that anything here can read. `gridPowerIn` in
+`invertor_daily` is the house energy balance closed from the other side
+(`load + into_battery - PV`, see `invertor/aggregate.py`) -- an inference, and a
+biased one: measured against the billing meter it comes out **14-26 % low**,
+because the three terms are large, come from different instruments, and the
+losses live in the residual.
+
+The hand-written readings in `elektromer/data.csv` are the opposite: exact, and
+legally so, but **irregular**. From 2022-12 to 2025-03 they happen to land on
+month ends, and those months are exact with nothing added. Elsewhere one
+reading covers three months.
+
+So: **the meter sets the totals, InfluxDB sets the shape inside them.** For each
+pair of consecutive readings the measured kWh is distributed over the days
+between them in proportion to that day's reconstructed import, and the days are
+then summed per month. The interval total is exact by construction whatever the
+weights do -- the weights only decide how a known amount is divided, so the
+reconstruction's 14 % bias cancels out and only its day-to-day *shape* is used.
+
+`DAILY_FLOOR_KWH` is why the shape alone will not do. The reconstruction clips
+to zero on a sunny day, but the meter still turns: 38 kWh came off the grid over
+the 86 days to 1 August 2026, a time when every single day reconstructs as 0.
+With pure proportional weights all 38 kWh would land on whichever day had a
+cloud. The floor is a flat per-day share that says "some import happens even on
+a day the balance cannot see", and it is what makes a summer month come out as a
+small number instead of zero.
+
+Months are flagged with where their number came from, because a panel that
+shows an allocation next to a measurement without saying which is which is
+worse than one that shows neither:
+
+    mer   every reading boundary that bounds this month is a real reading
+    roz   split out of a longer interval, weighted by InfluxDB
+    lin   split out of a longer interval with no InfluxDB to weight it
+          (before 2023-11-26 -- for 2020 that means 8-month intervals, so a
+           single month there is barely a number at all)
+"""
+
+import calendar
+import logging
+from datetime import date, datetime, timedelta
+
+from config import conf
+
+log = logging.getLogger('web')
+
+# The first day `invertor_daily` has rows for. Before this the reconstruction
+# does not exist and an interval can only be split by day count.
+INFLUX_FROM = date(2023, 11, 26)
+
+# Flat per-day weight added to every day's reconstructed import, in kWh. See
+# the module docstring: without it a month whose balance never goes positive
+# gets none of its interval's measured energy. 0.4 kWh/day is what the meter
+# actually recorded over the summer of 2026 (38 kWh / 86 days), i.e. the
+# standing import the balance is blind to.
+DAILY_FLOOR_KWH = 0.4
+
+
+def _monthKey(d):
+    return "%04d-%02d" % (d.year, d.month)
+
+
+def _monthDays(key):
+    y, m = int(key[:4]), int(key[5:7])
+    return calendar.monthrange(y, m)[1]
+
+
+def _readMeter(client):
+    """[(date, vt, nt)] oldest first, from measurement `elektromer`.
+
+    Written by `elektromer/to_influx.py` -- the master is the CSV in that
+    directory, which the web container cannot see.
+    """
+    rows = []
+    try:
+        res = client.query('select "vt", "nt" from "elektromer"')
+    except Exception as e:
+        log.warning("elektromer query failed: %s", e)
+        return rows
+    for p in res.get_points():
+        try:
+            d = datetime.strptime(p["time"][:10], "%Y-%m-%d").date()
+            rows.append((d, float(p["vt"]), float(p["nt"])))
+        except (TypeError, ValueError):
+            continue
+    rows.sort(key=lambda r: r[0])
+    return rows
+
+
+def _readDailyGrid(client):
+    """{date: kWh} reconstructed grid import per day.
+
+    ⚠ Summed over `devNumber`. A query without the GROUP BY returns one
+    inverter and halves every figure for the years the pair was running.
+    """
+    out = {}
+    try:
+        res = client.query('select "gridPowerIn", "devNumber" from "invertor_daily"')
+    except Exception as e:
+        log.warning("invertor_daily query failed: %s", e)
+        return out
+    # A row is already one (local day, inverter) roll-up, stamped at the day
+    # label. So no GROUP BY is needed -- but the two units' rows do have to be
+    # added, which is the trap this measurement is famous for.
+    for p in res.get_points():
+        g = p.get("gridPowerIn")
+        if g is None:
+            continue
+        d = datetime.strptime(p["time"][:10], "%Y-%m-%d").date()
+        out[d] = out.get(d, 0.0) + g / 1000.0
+    return out
+
+
+def _allocate(meter, daily):
+    """Distribute each meter interval over its days.
+
+    Returns ({date: (vt_kWh, nt_kWh)}, {month: provenance}), where the
+    provenance is the worst case among the intervals touching that month --
+    one straddling interval is enough to make the whole month an allocation.
+    """
+    perDay = {}
+    quality = {}
+
+    for (d0, vt0, nt0), (d1, vt1, nt1) in zip(meter, meter[1:]):
+        gvt, gnt = vt1 - vt0, nt1 - nt0
+        if gvt < 0 or gnt < 0:
+            # A counter cannot run backwards, so one of the two rows is a
+            # transcription error. The readings are not repaired by guesswork
+            # (see elektromer/README.md); the interval is dropped so the error
+            # shows up as a hole rather than as negative consumption.
+            log.warning("elektromer: counter runs backwards %s -> %s, "
+                        "interval skipped", d0, d1)
+            continue
+
+        days = [d0 + timedelta(days=i) for i in range((d1 - d0).days)]
+        if not days:
+            continue
+
+        haveInflux = d0 >= INFLUX_FROM
+        if haveInflux:
+            weights = [daily.get(d, 0.0) + DAILY_FLOOR_KWH for d in days]
+        else:
+            weights = [1.0] * len(days)
+        total = sum(weights)
+        if total <= 0:
+            weights = [1.0] * len(days)
+            total = float(len(days))
+
+        # One interval may be entirely inside a month (then that month is
+        # exact) or straddle a boundary (then every month it touches is an
+        # allocation).
+        straddles = len({_monthKey(d) for d in days}) > 1
+        mark = "mer" if not straddles else ("roz" if haveInflux else "lin")
+
+        for d, w in zip(days, weights):
+            share = w / total
+            vt, nt = perDay.get(d, (0.0, 0.0))
+            perDay[d] = (vt + gvt * share, nt + gnt * share)
+            # Worst case wins: one straddling interval makes the whole month
+            # an allocation, however exact its other days are.
+            order = {"mer": 0, "roz": 1, "lin": 2}
+            key = _monthKey(d)
+            if order[mark] >= order.get(quality.get(key), -1):
+                quality[key] = mark
+
+    return perDay, quality
+
+
+def _readMonthly(client):
+    """{month: {house, pv, grid_est}} from `invertor_monthly`, in kWh.
+
+    ⚠ `invertor_monthly` sometimes holds two rows for one calendar month --
+    the roll-up is keyed by a label day and DST moves it. Keep the larger;
+    the smaller is a partial rebuild of the same month.
+    """
+    out = {}
+    try:
+        res = client.query('select "outputPowerActive", "solarPowerIn", '
+                           '"gridPowerIn" from "invertor_monthly"')
+    except Exception as e:
+        log.warning("invertor_monthly query failed: %s", e)
+        return out
+    for p in res.get_points():
+        key = p["time"][:7]
+        rec = {"house": p.get("outputPowerActive") or 0.0,
+               "pv": p.get("solarPowerIn") or 0.0,
+               "grid_est": p.get("gridPowerIn") or 0.0}
+        prev = out.get(key)
+        if prev is None or rec["house"] > prev["house"]:
+            out[key] = rec
+    return out
+
+
+def _readHp(hpClient):
+    """{month: (kWh, coverage)} from `hp_hourly`.
+
+    One row per hour holding that hour's mean power, so the sum is already
+    kWh. Coverage is hours present over hours in the month: January 2026 has
+    689 of 744, and a number quoted without that is a 7 % understatement.
+    Reported energy is scaled up to the whole month -- a gap in the recorder
+    is not a month when the pump stood still.
+    """
+    out = {}
+    # Rolled up to days in InfluxDB (26 000 hourly rows is a lot to ship for
+    # 36 numbers) and to months here, because `group by time(30d)` does not
+    # line up with calendar months and would smear every boundary. Days do
+    # line up -- in local time, hence the tz(), or a month would lose its
+    # first hour to the previous one.
+    try:
+        res = hpClient.query('select sum("power") as e, count("power") as n '
+                             'from "hp_hourly" group by time(1d) '
+                             "tz('Europe/Prague')")
+    except Exception as e:
+        log.warning("hp_hourly query failed: %s", e)
+        return out
+    acc = {}
+    for p in res.get_points():
+        key = p["time"][:7]
+        v, n0 = p.get("e"), p.get("n")
+        if not n0:
+            continue
+        e, n = acc.get(key, (0.0, 0))
+        acc[key] = (e + (v or 0.0) / 1000.0, n + int(n0))
+    today = date.today()
+    for key, (e, n) in acc.items():
+        hours = _monthDays(key) * 24
+        if key == _monthKey(today):
+            hours = (today.day - 1) * 24 + datetime.now().hour + 1
+        cov = min(1.0, n / float(hours)) if hours else 0.0
+        energy = e / cov if cov > 0.05 else e
+        out[key] = (energy, cov)
+    return out
+
+
+def monthlySeries(firstMonth="2023-12"):
+    """The series the panel draws. `firstMonth` trims the long tail of
+    meter-only months -- before InfluxDB there is a grid column and nothing
+    to put beside it."""
+    client = conf.Influx.getClient()
+    hpClient = conf.Influx.getHpClient()
+
+    meter = _readMeter(client)
+    daily = _readDailyGrid(client)
+    perDay, quality = _allocate(meter, daily)
+    monthly = _readMonthly(client)
+    hp = _readHp(hpClient)
+
+    gridByMonth = {}
+    for d, (vt, nt) in perDay.items():
+        key = _monthKey(d)
+        a, b = gridByMonth.get(key, (0.0, 0.0))
+        gridByMonth[key] = (a + vt, b + nt)
+
+    keys = sorted(set(gridByMonth) | set(monthly) | set(hp))
+    keys = [k for k in keys if k >= firstMonth]
+
+    months = []
+    for k in keys:
+        vt, nt = gridByMonth.get(k, (None, None))
+        inv = monthly.get(k, {})
+        e, cov = hp.get(k, (None, None))
+        months.append({
+            "m": k,
+            "grid": None if vt is None else round(vt + nt, 1),
+            "grid_vt": None if vt is None else round(vt, 1),
+            "grid_nt": None if nt is None else round(nt, 1),
+            "grid_src": quality.get(k),
+            "grid_est": round(inv.get("grid_est", 0.0), 1) or None,
+            "house": round(inv["house"], 1) if inv.get("house") else None,
+            "pv": round(inv["pv"], 1) if inv.get("pv") else None,
+            "hp": round(e, 1) if e else None,
+            "hp_cov": round(cov, 2) if cov is not None else None,
+        })
+
+    years = {}
+    for rec in months:
+        y = rec["m"][:4]
+        acc = years.setdefault(y, {"y": y, "grid": 0.0, "house": 0.0,
+                                   "pv": 0.0, "hp": 0.0, "months": 0})
+        for f in ("grid", "house", "pv", "hp"):
+            acc[f] += rec[f] or 0.0
+        acc["months"] += 1
+    for acc in years.values():
+        for f in ("grid", "house", "pv", "hp"):
+            acc[f] = round(acc[f])
+
+    return {"months": months,
+            "years": [years[y] for y in sorted(years)],
+            "meter_last": meter[-1][0].isoformat() if meter else None}

@@ -5,6 +5,7 @@ able to call them with json-rpc without any editing to the pipeline.
 #import RPi.GPIO as gpio
 
 from config import conf, sendReq
+import energy_monthly
 import utils
 import pickle
 import http.client
@@ -1720,6 +1721,19 @@ def heatpump_chartLoad(**kwargs):
         "data3" : _seriesFromHp(df,     'waterInletTemperature'),
         "data4" : _seriesFromHp(df,     'waterOutletTemperature'),
     }
+
+
+def energy_months(**kwargs):
+    """Monthly energy for the panel's Spotřeba tab.
+
+    Four series a month: what the house took, what the heat pump took of
+    that, what the array made, and what the billing meter charged for. The
+    first three are measurements; the fourth is the meter's exact interval
+    totals divided up by month. `energy_monthly` explains why that last one
+    cannot simply be read out of InfluxDB, and each month carries a
+    `grid_src` flag saying whether its figure is a reading or an allocation.
+    """
+    return energy_monthly.monthlySeries(**kwargs)
 
 
 # Backward-compatible aliases for legacy frontend method names
