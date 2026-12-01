@@ -3,6 +3,7 @@ import http.client
 import sys, traceback
 import json
 import time
+import math
 import pickle
 from concurrent.futures import ThreadPoolExecutor
 from config import conf
@@ -178,8 +179,11 @@ GARAGE_DPS_TANK    = 108   # heat-pump tank temperature
 # which fought the pump for no gain.
 NIGHT_HP_EVENING_HOUR = 21     # local hour to switch to the night profile
 NIGHT_HP_MORNING_HOUR = 7      # before this hour it's always night
-NIGHT_HP_TARGET       = 32     # HP water target [°C] overnight / day-quiet
-DAY_HP_TARGET         = 37     # HP water target [°C] in the day when solar is sufficient
+NIGHT_HP_TARGET       = 32     # fallback target [°C] when the equitherm curve has
+                               # no outdoor reading — the fixed value this used to be
+DAY_HP_TARGET         = 37     # CEILING for day_full. The curve plus DAY_HP_BOOST_K is
+                               # capped here, so the schedule can never run the water
+                               # hotter than the old fixed version did.
 DAY_HP_SOC            = 65     # battery SOC [%] needed before the HP may run hard (charge
                                # first). Re-anchored with the rescale — see the note above
                                # SOLAR_BOOST_SOC_MIN. Traces back to the eight DAY-FULL
@@ -195,6 +199,39 @@ DAY_HP_CHARGE_MIN_A   = 5      # battery must be CHARGING at least this hard to 
                                # (not just "sun is up" — the pack has to actually be gaining)
 DAY_HP_DISCHARGE_MAX_A = 2     # discharge above this drops day_full back to quiet (charge first)
 HEATING_SCHED_INTERVAL = 300   # re-evaluate the profile at most this often [s] (anti-flap)
+
+# ── Equitherm curve (added 2026-12-01) ───────────────────────────────────
+# The base water target now comes from the outdoor air instead of being a
+# fixed 32. The design case practically never happens -- over the 2025/26
+# heating season the outdoor temperature was below -12 C for ONE hour out of
+# 4455, and the median was +3 C -- so a fixed target meant running water 4-8 K
+# hotter than the house needed for most of the season, at 12-15 % of COP per
+# 5 K.
+#
+# Derived from the measured loss (~180 W/K, see HEATING_OPTIMIZATION.md), a
+# room at 24.5 C and ~140 m2 of active floor: the floor has to give
+# H*(Ti-Ta)/A W/m2, which at ~5.5 W/m2K of upward conductance puts the mean
+# water at Ti + q/5.5. That lands on 33 C at -15 and 28 C at +10.
+#
+# It is deliberately NOT the whole story: day_full and the solar boost still
+# layer ON TOP of this, so surplus can still charge the slab hard. The curve
+# only sets the floor under them.
+EQUITHERM_BASE  = 30.0   # target [°C] at 0 °C outside
+EQUITHERM_SLOPE = 0.22   # how much the target falls per K of outdoor warmth
+EQUITHERM_MIN   = 27     # below this the floor stops being felt at all
+EQUITHERM_MAX   = 34     # hard ceiling: the curve may never overheat
+EQUITHERM_HYST  = 0.6    # EXTRA deadband beyond the half-degree of rounding
+EQUITHERM_TAU_S = 3 * 3600   # damping of the outdoor reading [s]
+EQUITHERM_MAX_AGE_S = 3600   # older than this -> fall back to the fixed target
+DAY_HP_BOOST_K  = 5      # day_full charges the slab this far above the curve
+
+# ⚠ The outdoor reading is the heat pump's OWN sensor (DPS 103), and it reads
+# high when the unit is idle: over 356 hours of November where the compressor
+# both ran and stopped, the idle reading was a median 1.4 K warmer than the
+# running one (p90 +3.9 K). Undamped, that would lower the target exactly when
+# the pump is about to start -- the wrong direction. Hence the 3 h time
+# constant, which the building's inertia wants anyway: an equitherm curve
+# should follow the weather, not the last gust of wind.
 
 # The 04:45-07:00 bathroom morning slot that used to live here -- 37 °C of
 # water plus a forced bathroom loop -- was removed 2026-11-30 at the owner's
@@ -262,6 +299,31 @@ SCHED_POSITION_TOL = 5     # %, how close a readback counts as "reached"
 # lines into the log overnight. Ten minutes keeps the fault visible and
 # the log readable.
 SCHED_WARN_EVERY_S = 600
+
+
+def equithermTarget(ambient, previous=None):
+    """Base water target [°C] for an outdoor temperature, whole degrees.
+
+    `previous` is the target currently in force, and it is held until the
+    curve has moved **half a degree plus EQUITHERM_HYST** away from it.
+
+    The half degree is the part that is easy to leave out, and leaving it out
+    does not work: a deadband measured from the rounded value alone leaves the
+    curve sitting at a .5 boundary exactly 0.5 from its own target, so a
+    breath of wind in either direction clears the band and the target flips
+    back and forth. Measured from the boundary instead, the full band is
+    1.1 K of curve = 5 K of outdoor air, which weather crosses once or twice
+    a day rather than once a minute. EEPROM wear is what caused the September
+    2026 run of outages, so the number of writes is a design constraint here,
+    not an optimisation.
+    """
+    if ambient is None:
+        return previous if previous is not None else NIGHT_HP_TARGET
+    raw = EQUITHERM_BASE - EQUITHERM_SLOPE * ambient
+    raw = max(float(EQUITHERM_MIN), min(float(EQUITHERM_MAX), raw))
+    if previous is not None and abs(raw - previous) < 0.5 + EQUITHERM_HYST:
+        return previous
+    return int(round(raw))
 
 
 def schedSlot(now, atMin, catchupMin, days="*"):
@@ -1461,20 +1523,101 @@ class Checker:
             self.log.warning("hp mode set failed: %s" % e)
             return False
 
+    def __ambientDamped(self):
+        """Outdoor temperature for the equitherm curve, damped over ~3 h.
+
+        Returns °C, or **None** when there is no usable reading — and None
+        means "fall back to the fixed target", never "assume it is mild".
+
+        Read from the pump over the LAN (DPS 103, the same register
+        heatpump/hp_monitor.py archives as ambientTemperature), at most once
+        per HEATING_SCHED_INTERVAL: the night profile is not throttled and
+        evaluates every tick, so without a throttle of its own this would be
+        a Tuya round trip every second.
+        """
+        db = conf.db.conn
+        now = time.time()
+        ema = db.get("heating_equitherm_ema")
+        ts = utils.toInt(db.get("heating_equitherm_ts"))
+        ema = float(utils.toStr(ema)) if ema else None
+
+        if ts and (now - ts) < HEATING_SCHED_INTERVAL:
+            return ema                      # still fresh, don't poll the pump
+
+        try:
+            import methods
+            dps = (methods.hpTuya.status() or {}).get("dps") or {}
+            raw = dps.get("103")
+            if raw is None:
+                raise KeyError("dps 103 missing")
+            raw = float(raw)
+        except Exception as e:
+            self.__equithermWarn("ambient read failed (%s)" % e)
+            # Keep serving the old value until it goes properly stale, then
+            # give up and let the caller fall back to the fixed target.
+            if ema is not None and ts and (now - ts) < EQUITHERM_MAX_AGE_S:
+                return ema
+            return None
+
+        if ema is None or not ts:
+            ema = raw                       # cold start: seed, don't ramp
+        else:
+            dt = min(now - ts, EQUITHERM_MAX_AGE_S)
+            alpha = 1.0 - math.exp(-dt / EQUITHERM_TAU_S)
+            ema += alpha * (raw - ema)
+        db.set("heating_equitherm_ema", "%.3f" % ema)
+        db.set("heating_equitherm_ts", int(now))
+        return ema
+
+    def __equithermWarn(self, msg):
+        """Rate-limited: this sits in a loop that runs every second."""
+        db = conf.db.conn
+        if utils.toStr(db.get("heating_equitherm_warn")):
+            return
+        db.set("heating_equitherm_warn", "1")
+        db.expire("heating_equitherm_warn", SCHED_WARN_EVERY_S)
+        self.log.warning("equitherm: %s — using the fixed target" % msg)
+
+    def __equithermBase(self, previous=None):
+        """(target, ambient) — the curve's target right now and the damped
+        outdoor temperature it came from.
+
+        `ambient is None` means there was no usable reading and the target is
+        the old fixed one. The caller needs to be able to tell those apart:
+        32 C is both a perfectly ordinary curve value (around -9 C outside)
+        and the fallback, so the number alone does not say which happened.
+        Never raises — a broken curve must not stop the schedule.
+        """
+        try:
+            amb = self.__ambientDamped()
+            return equithermTarget(amb, previous), amb
+        except Exception as e:
+            self.__equithermWarn("curve failed (%s)" % e)
+            return NIGHT_HP_TARGET, None
+
     def __scheduledBaseTarget(self):
         """Current base HP water target per the night/day schedule — used by the
         solar-boost release so it falls back to the right base, not a stale snapshot.
-        Only the full-day profile uses the day target; night and day-quiet stay low."""
-        mode = utils.toStr(conf.db.conn.get("heating_sched_mode")) or "night"
-        return DAY_HP_TARGET if mode == "day_full" else NIGHT_HP_TARGET
+
+        It has to agree with checkHeatingSchedule or the boost would release
+        onto a target the schedule then immediately overwrites, so both read
+        the same curve and the same stored day_full flag."""
+        db = conf.db.conn
+        mode = utils.toStr(db.get("heating_sched_mode")) or "night"
+        base, _ = self.__equithermBase(
+            utils.toInt(db.get("heating_sched_target")) or None)
+        if mode == "day_full":
+            return min(base + DAY_HP_BOOST_K, DAY_HP_TARGET)
+        return base
 
     def checkHeatingSchedule(self):
         """Night / day-quiet / day-full HP profile. Priority is charging
         the battery, so the TC sits on a low water target by default and only rises
         when solar is genuinely sufficient:
-          - NIGHT  (evening..morning)          -> NIGHT_HP_TARGET
-          - DAY, battery not charging          -> NIGHT_HP_TARGET  (charge first)
-          - DAY, battery charged + charging    -> DAY_HP_TARGET
+          - NIGHT  (evening..morning)          -> equitherm curve
+          - DAY, battery not charging          -> equitherm curve  (charge first)
+          - DAY, battery charged + charging    -> curve + DAY_HP_BOOST_K, capped
+                                                  at DAY_HP_TARGET
         Sets the **target only** — the pump owns mute/smart/strong (see the
         NIGHT_HP_* block). Priority is charging: while the battery isn't charging
         (no sun yet / overcast) the HP stays on the low night target so it doesn't
@@ -1528,27 +1671,42 @@ class Checker:
                     else "day_quiet")
 
         db.set("heating_sched_ts", now)
-        if want == mode:
+
+        # The curve moves with the weather, so unlike the old fixed targets a
+        # write can be due while the mode has not changed at all. Both are
+        # therefore compared, and the deadband inside equithermTarget() is
+        # what keeps that from becoming a write every few minutes.
+        held = utils.toInt(db.get("heating_sched_target")) or None
+        base, amb = self.__equithermBase(held)
+        target = (min(base + DAY_HP_BOOST_K, DAY_HP_TARGET)
+                  if want == "day_full" else base)
+        if want == mode and held == target:
             return
+
         socs = "%.0f%%" % soc if soc is not None else "n/a"
+        curve = (" venku %.1f C" % amb) if amb is not None else " [bez venkovni teploty]"
         if want == "day_full":
-            self.__setHeatingTarget(DAY_HP_TARGET)
-            self.log.info("HP schedule: DAY-FULL -> %s C (SoC=%s[%s] charge=%.1fA disch=%.1fA)"
-                          % (DAY_HP_TARGET, socs, src, charge_a, discharge_a))
+            # Charge the slab above the curve while the battery is genuinely
+            # charging — capped at DAY_HP_TARGET so this can never run hotter
+            # than the old fixed schedule did.
+            self.__setHeatingTarget(target)
+            self.log.info("HP schedule: DAY-FULL -> %s C (krivka %s,%s, SoC=%s[%s] charge=%.1fA disch=%.1fA)"
+                          % (target, base, curve, socs, src, charge_a, discharge_a))
         elif want == "day_quiet":
-            # Battery isn't charging (no real sun yet / overcast) -> keep the low
-            # night target so the HP doesn't ramp up and drain the battery
-            # off-solar. Charging has priority; we raise to the day target only
-            # once the battery is genuinely charging (-> day_full). On a cold dark
-            # morning this means the house stays gentle until the sun catches up.
-            self.__setHeatingTarget(NIGHT_HP_TARGET)
-            self.log.info("HP schedule: DAY-QUIET -> %s C (SoC=%s[%s] charge=%.1fA disch=%.1fA)"
-                          % (NIGHT_HP_TARGET, socs, src, charge_a, discharge_a))
+            # Battery isn't charging (no real sun yet / overcast) -> stay on the
+            # curve so the HP doesn't ramp up and drain the pack off-solar.
+            # Charging has priority; we raise above it only once the battery is
+            # genuinely charging (-> day_full). On a cold dark morning this
+            # means the house stays gentle until the sun catches up.
+            self.__setHeatingTarget(target)
+            self.log.info("HP schedule: DAY-QUIET -> %s C,%s (SoC=%s[%s] charge=%.1fA disch=%.1fA)"
+                          % (target, curve, socs, src, charge_a, discharge_a))
         else:  # night
-            self.__setHeatingTarget(NIGHT_HP_TARGET)
-            self.log.info("HP schedule: NIGHT -> %s C (SoC=%s[%s] charge=%.1fA disch=%.1fA)"
-                          % (NIGHT_HP_TARGET, socs, src, charge_a, discharge_a))
+            self.__setHeatingTarget(target)
+            self.log.info("HP schedule: NIGHT -> %s C,%s (SoC=%s[%s] charge=%.1fA disch=%.1fA)"
+                          % (target, curve, socs, src, charge_a, discharge_a))
         db.set("heating_sched_mode", want)
+        db.set("heating_sched_target", int(target))
 
 
     def __pgRead(self, group_idx):
