@@ -51,9 +51,9 @@ worse than one that shows neither:
     lin   split out of a longer interval with no InfluxDB to weight it
           (before 2023-11-26 -- for 2020 that means 8-month intervals, so a
            single month there is barely a number at all)
-    susp  bounded by a reading that is next to a descending counter step, so
-          one of the two rows is mistyped and this figure may be the one that
-          absorbed the error
+    susp  inside a span that had a mistyped reading dropped out of it (see
+          `_spans`), so the span total is exact but its internal boundary is
+          gone and the whole span was split by InfluxDB
 """
 
 import calendar
@@ -131,6 +131,61 @@ def _readDailyGrid(client):
     return out
 
 
+def _spans(meter):
+    """[(d0, d1, vt_kWh, nt_kWh, merged)] -- the intervals worth allocating.
+
+    Normally one span per pair of consecutive readings. The interesting case
+    is a **descending counter**: a meter cannot run backwards, so a reading
+    lower than the one before it is mistyped, and the CSV is never repaired by
+    guesswork (see `elektromer/README.md`).
+
+    It does not have to be repaired to be usable. Dropping the offending
+    reading and spanning from the one before it to the one after leaves a
+    total that is **exact**, because the bad number appears once as an end and
+    once as a start and cancels. February 2026 is the live case:
+
+        2026-01-31  VT 5931  NT 20443
+        2026-02-28  VT 6000  NT 20400   <- NT 43 lower, mistyped
+        2026-03-31  VT 6077  NT 21077
+
+    The span 2026-01-31 -> 2026-03-31 is VT +146, NT +634 = 780 kWh however
+    wrong the middle row is, and 780 kWh over February and March is a sane
+    number; splitting it by InfluxDB shape gives roughly 690 and 90.
+
+    ⚠ This assumes the **later** row of the step is the mistyped one, which is
+    what "the counter cannot have gone down" means on its face -- and here it
+    is also decidable. Had the January row been the wrong one, March would
+    keep its 754 kWh, and 754 kWh bought from the grid in a month that
+    harvested 1103 kWh from the roof and used 980 in the house is not
+    possible. Only a wrong February row explains both months. So the previous
+    behaviour -- drop the interval, flag both neighbours -- threw away a number
+    we actually have.
+    """
+    spans = []
+    i = 0
+    while i < len(meter) - 1:
+        d0, vt0, nt0 = meter[i]
+        j, merged = i + 1, False
+        while j < len(meter):
+            d1, vt1, nt1 = meter[j]
+            if vt1 >= vt0 and nt1 >= nt0:
+                break
+            log.warning("elektromer: counter runs backwards %s -> %s "
+                        "(VT %.0f->%.0f NT %.0f->%.0f), reading dropped and "
+                        "the span merged", meter[j - 1][0], d1,
+                        meter[j - 1][1], vt1, meter[j - 1][2], nt1)
+            merged, j = True, j + 1
+        else:
+            # Ran off the end: every reading left is below d0, so there is
+            # nothing to close this span with. Better a missing tail than a
+            # span closed on a number known to be wrong.
+            break
+        d1, vt1, nt1 = meter[j]
+        spans.append((d0, d1, vt1 - vt0, nt1 - nt0, merged))
+        i = j
+    return spans
+
+
 def _allocate(meter, daily):
     """Distribute each meter interval over its days.
 
@@ -141,29 +196,7 @@ def _allocate(meter, daily):
     perDay = {}
     quality = {}
 
-    # A counter cannot run backwards, so a descending step means one of its
-    # two readings is mistyped -- and which one is not knowable from the CSV.
-    # That taints more than the step itself: whichever row is wrong also
-    # bounds the interval on its other side. February 2026 is the live case.
-    # The step 2026-01-31 -> 2026-02-28 drops out, but if the February row is
-    # the wrong one then March's 754 kWh is wrong too, and if it is the
-    # January row then January's 1034 is. Both neighbours are therefore
-    # marked, not silently served as readings.
-    suspect = set()
-    for i, ((d0, vt0, nt0), (d1, vt1, nt1)) in enumerate(zip(meter, meter[1:])):
-        if vt1 < vt0 or nt1 < nt0:
-            suspect.update((i - 1, i, i + 1))
-
-    for i, ((d0, vt0, nt0), (d1, vt1, nt1)) in enumerate(zip(meter, meter[1:])):
-        gvt, gnt = vt1 - vt0, nt1 - nt0
-        if gvt < 0 or gnt < 0:
-            # The readings are not repaired by guesswork (see
-            # elektromer/README.md); the interval is dropped so the error
-            # shows up as a hole rather than as negative consumption.
-            log.warning("elektromer: counter runs backwards %s -> %s, "
-                        "interval skipped", d0, d1)
-            continue
-
+    for d0, d1, gvt, gnt, merged in _spans(meter):
         # A reading dated d is the state at the END of d -- it is taken in the
         # evening and the whole series is written as month-end readings. So the
         # interval is (d0, d1], not [d0, d1): the energy between a reading on
@@ -190,7 +223,7 @@ def _allocate(meter, daily):
         # allocation).
         straddles = len({_monthKey(d) for d in days}) > 1
         mark = "mer" if not straddles else ("roz" if haveInflux else "lin")
-        if i in suspect:
+        if merged:
             mark = "susp"
 
         for d, w in zip(days, weights):

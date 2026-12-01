@@ -210,10 +210,23 @@ that are not obvious:
 Provenance per month is in the payload and on the chart, because an allocation
 must never pass for a reading: `mer` bounded by real readings (drawn solid),
 `roz` split out of a longer interval (**hatched**), `lin` split with no InfluxDB
-to weight it (pre-2023-11-26), `susp` **red** — bounded by a reading adjacent to
-a descending counter step. Annual grid totals reproduce the certified figures
+to weight it (pre-2023-11-26), `susp` **red** — inside a span that had a mistyped
+reading dropped out of it. Annual grid totals reproduce the certified figures
 exactly (2024 → 2846 kWh, 2025 → 3698), which is the check worth re-running
 after touching any of this.
+
+⚠ **A descending counter step does not throw the interval away.** A reading
+lower than the one before it is mistyped, and the CSV is never repaired by
+guesswork — but the bad number sits *inside* the span from the reading before it
+to the one after, where it cancels. `_spans()` therefore drops that reading,
+merges the two intervals and allocates the merged total by InfluxDB shape like
+any other long interval. February 2026 (`NT 20400`, 43 below January) is the
+live case: the span 2026-01-31 → 2026-03-31 is 780 kWh whatever the row says,
+which splits to ~690 + ~90 instead of the impossible 26 + 754. It assumes the
+**later** row of the step is the wrong one; here that is decidable, because a
+wrong January row would leave March at 754 kWh against 1103 kWh of PV. Both
+months stay flagged `susp`: the total is exact, the boundary between them is not.
+
 
 ⚠ **The readings reach the panel through InfluxDB, not the file.** The master is
 `elektromer/data.csv`, but the container bind-mounts only `web/`, so

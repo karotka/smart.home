@@ -143,12 +143,28 @@ To ukazuje na **28. 2. 2026, NT 20400**. Pokud by tam mělo být ~21040,
 vyjde únor na ~597 kWh NT a březen na ~37 — a obojí sedí. Prohozené
 `10`/`04` je přesně ten typ chyby, co se stane při přepisu.
 
-⚠ **Neopraveno.** Certifikované měřidlo je pravda a tohle je odvozený
-argument, ne odečet. Je potřeba se podívat na vyúčtování. Do té doby to
-`energy_monthly.py` značí: interval s klesajícím krokem vypadne celý (únor
-nemá sloupec sítě vůbec) a **oba sousední intervaly se značí jako sporné**
-(`susp`, na panelu červeně) — protože ten špatný řádek ohraničuje i interval
-ze své druhé strany.
+⚠ **Neopraveno a opravovat se nebude odhadem.** Certifikované měřidlo je
+pravda a tohle je odvozený argument, ne odečet — na vyúčtování se podívat
+stojí za to.
+
+Ale **nemusí se opravit, aby se dalo použít.** Ten špatný odečet leží
+*uvnitř* úseku 31. 1. → 31. 3., takže se v rozdílu odečte sám od sebe: úsek
+je VT +146, NT +634 = **780 kWh** bez ohledu na to, jak je ten řádek špatně
+opsaný. A 780 kWh na únor s březnem je rozumné číslo. Takže od 1. 12. 2026
+to `_spans()` v `energy_monthly.py` dělá přesně tohle: podezřelý odečet
+vynechá, oba intervaly slije v jeden a rozpočítá ho po dnech podle tvaru
+z InfluxDB jako každý jiný dlouhý interval. Vyjde únor ~690 a březen ~90 kWh
+místo nesmyslných 26 a 754.
+
+Oba měsíce zůstávají značené `susp` (na panelu červeně, v legendě „součet
+přes vynechaný odečet“) — **součet je exaktní, ale hranice mezi nimi je
+odhadnutá ze střídače**, ne odečtená.
+
+Že je špatně ten **únorový** řádek, a ne lednový, je rozhodnutelné: kdyby
+byl vadný leden, březen zůstane na 754 kWh — a to při 1103 kWh z FVE nejde.
+Jen vadný únor vysvětlí oba měsíce zároveň. Proto se vynechává ten pozdější
+odečet z klesajícího kroku, což je i doslovné čtení toho „počítadlo nemohlo
+jít dolů“.
 
 **Roční součty to neovlivňuje** — ty závisí jen na krajních odečtech, a
 chyba je uvnitř úseku. Nespolehlivé je jen rozdělení mezi leden a únor 2026.
