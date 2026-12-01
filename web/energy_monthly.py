@@ -51,6 +51,9 @@ worse than one that shows neither:
     lin   split out of a longer interval with no InfluxDB to weight it
           (before 2023-11-26 -- for 2020 that means 8-month intervals, so a
            single month there is barely a number at all)
+    susp  bounded by a reading that is next to a descending counter step, so
+          one of the two rows is mistyped and this figure may be the one that
+          absorbed the error
 """
 
 import calendar
@@ -138,12 +141,24 @@ def _allocate(meter, daily):
     perDay = {}
     quality = {}
 
-    for (d0, vt0, nt0), (d1, vt1, nt1) in zip(meter, meter[1:]):
+    # A counter cannot run backwards, so a descending step means one of its
+    # two readings is mistyped -- and which one is not knowable from the CSV.
+    # That taints more than the step itself: whichever row is wrong also
+    # bounds the interval on its other side. February 2026 is the live case.
+    # The step 2026-01-31 -> 2026-02-28 drops out, but if the February row is
+    # the wrong one then March's 754 kWh is wrong too, and if it is the
+    # January row then January's 1034 is. Both neighbours are therefore
+    # marked, not silently served as readings.
+    suspect = set()
+    for i, ((d0, vt0, nt0), (d1, vt1, nt1)) in enumerate(zip(meter, meter[1:])):
+        if vt1 < vt0 or nt1 < nt0:
+            suspect.update((i - 1, i, i + 1))
+
+    for i, ((d0, vt0, nt0), (d1, vt1, nt1)) in enumerate(zip(meter, meter[1:])):
         gvt, gnt = vt1 - vt0, nt1 - nt0
         if gvt < 0 or gnt < 0:
-            # A counter cannot run backwards, so one of the two rows is a
-            # transcription error. The readings are not repaired by guesswork
-            # (see elektromer/README.md); the interval is dropped so the error
+            # The readings are not repaired by guesswork (see
+            # elektromer/README.md); the interval is dropped so the error
             # shows up as a hole rather than as negative consumption.
             log.warning("elektromer: counter runs backwards %s -> %s, "
                         "interval skipped", d0, d1)
@@ -175,6 +190,8 @@ def _allocate(meter, daily):
         # allocation).
         straddles = len({_monthKey(d) for d in days}) > 1
         mark = "mer" if not straddles else ("roz" if haveInflux else "lin")
+        if i in suspect:
+            mark = "susp"
 
         for d, w in zip(days, weights):
             share = w / total
@@ -182,7 +199,7 @@ def _allocate(meter, daily):
             perDay[d] = (vt + gvt * share, nt + gnt * share)
             # Worst case wins: one straddling interval makes the whole month
             # an allocation, however exact its other days are.
-            order = {"mer": 0, "roz": 1, "lin": 2}
+            order = {"mer": 0, "roz": 1, "lin": 2, "susp": 3}
             key = _monthKey(d)
             if order[mark] >= order.get(quality.get(key), -1):
                 quality[key] = mark
@@ -193,9 +210,15 @@ def _allocate(meter, daily):
 def _readMonthly(client):
     """{month: {house, pv, grid_est}} from `invertor_monthly`, in kWh.
 
-    ⚠ `invertor_monthly` sometimes holds two rows for one calendar month --
-    the roll-up is keyed by a label day and DST moves it. Keep the larger;
-    the smaller is a partial rebuild of the same month.
+    ⚠ `invertor_monthly` can hold two rows for one calendar month. The
+    roll-up stamps its label at the 1st, 00:00 UTC, but an older version
+    stamped local midnight, which lands at 23:00 on the last day of the
+    previous month -- `2025-09-30T23:00:00Z` is such an orphan, and
+    `dropMonthlyRows` cannot reach it because it only clears the label day.
+    So the row on the 1st wins, always. Picking by magnitude instead looks
+    reasonable and is wrong: for September 2025 the orphan is the *larger*
+    of the two (986.6 against the correct 936.1, which is what the daily
+    rows sum to).
     """
     out = {}
     try:
@@ -208,9 +231,10 @@ def _readMonthly(client):
         key = p["time"][:7]
         rec = {"house": p.get("outputPowerActive") or 0.0,
                "pv": p.get("solarPowerIn") or 0.0,
-               "grid_est": p.get("gridPowerIn") or 0.0}
+               "grid_est": p.get("gridPowerIn") or 0.0,
+               "canon": p["time"][8:] == "01T00:00:00Z"}
         prev = out.get(key)
-        if prev is None or rec["house"] > prev["house"]:
+        if prev is None or (rec["canon"] and not prev["canon"]):
             out[key] = rec
     return out
 

@@ -161,6 +161,9 @@
      an allocation never passes for something read off the meter. */
   .sc-seg.grid.roz{ background-image:repeating-linear-gradient(135deg,
       rgba(255,255,255,.22) 0 3px, transparent 3px 7px); }
+  /* A month resting on a reading we know to be next to a mistyped one. Not
+     an allocation -- a figure that may have absorbed somebody's typo. */
+  .sc-seg.grid.susp{ background:var(--crit); }
   .sc-seg .sv{ color:#10182a; text-shadow:none; }
   .sc-seg.grid .sv{ color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
   .sc-axis{ flex:0 0 auto; display:flex; gap:3px; }
@@ -175,6 +178,7 @@
   .sc-key2 i.k-roz{ background:var(--accent-dim);
     background-image:repeating-linear-gradient(135deg,
       rgba(255,255,255,.3) 0 3px, transparent 3px 7px); }
+  .sc-key2 i.k-susp{ background:var(--crit); }
   /* forecast mode reuses the chart slot, but as a curve rather than bars */
   .sc-bars.curve{ display:block; position:relative; }
   .fc-svg{ width:100%; height:100%; display:block; }
@@ -584,6 +588,7 @@
             <span><i class="k-pv"></i>sklizeno z FVE</span>
             <span><i class="k-grid"></i>ze sítě — fakturační měřidlo</span>
             <span><i class="k-roz"></i>rozpočteno mezi měsíce</span>
+            <span><i class="k-susp"></i>opřeno o sporný odečet</span>
           </div>
         </div>
         </div>
@@ -1051,12 +1056,14 @@ function drawMonthStack(el, axis){
     var r = rows[i], pv = r.pv || 0, grid = r.grid || 0, tot = pv + grid;
     var h = Math.max(3, tot / max * 100);
     var tip = r.m + " · FVE " + kwh(pv) + " + síť " + kwh(grid) + " = " + kwh(tot) + " kWh"
-            + (r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "")
+            + (r.grid_src === "susp" ? " (⚠ sousedí s chybně opsaným odečtem)"
+               : r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "")
             + (r.house != null ? "\ndům " + kwh(r.house) + " kWh" : "")
             + (r.hp != null ? ", z toho čerpadlo " + kwh(r.hp) + " kWh" : "");
     var seg = "";
     if (grid > 0)
-      seg += '<div class="sc-seg grid' + (r.grid_src && r.grid_src !== "mer" ? " roz" : "")
+      seg += '<div class="sc-seg grid'
+           + (r.grid_src === "susp" ? " susp" : r.grid_src && r.grid_src !== "mer" ? " roz" : "")
            + '" style="flex:' + grid.toFixed(1) + ' 1 0"><span class="sv">' + kwh(grid) + '</span></div>';
     if (pv > 0)
       seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0"></div>';
