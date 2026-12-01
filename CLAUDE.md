@@ -996,10 +996,19 @@ only** — blinds from `[Blinds]` and plugs from `snapshot.json`.
   The pump runs its own mute/smart/strong logic; solar boost is the only place allowed to
   override it, and today it doesn't need to. `__setHpMode` is kept but deliberately unused.
   Until 2026-10-19 every target change also wrote a mode, which fought the pump for no gain.
+- ⚠ **The water target comes from an equitherm curve since 2026-12-01**, not the fixed 32/37 the
+  rest of this section describes. `cíl = 30 − 0,22·Ta`, clamped 27–34 °C, from the pump's own
+  outdoor sensor damped over 3 h; `day_full` is that plus 5 K capped at the old 37, so nothing
+  runs hotter than before. No outdoor reading ⇒ falls back to the fixed 32 and logs
+  `[bez venkovni teploty]`. Measured: −5 % of the HP's electricity over 2025/26, −9 % this
+  autumn, and **fewer** PG1[4] writes than the old mode-change scheme (0.7–0.9/day vs 3–4).
+  Two traps, both now in the code: the pump's outdoor sensor reads a median 1.4 K **high while
+  the unit is idle**, and the deadband has to be measured from the rounding boundary, not from
+  the rounded value, or the target flips every time the wind moves. See `HEATING_OPTIMIZATION.md`.
 - **Night / day-quiet / day-full schedule** (`checkHeatingSchedule`): priority is **charging the
   battery**, so the HP runs gentle by default and only ramps up when the battery is genuinely charging:
-  - `night` (≥21:00 or <07:00) → **32 °C**.
-  - `day_quiet` (daytime, battery **not charging** — no real sun yet / overcast) → **32 °C**.
+  - `night` (≥21:00 or <07:00) → the curve (was a fixed 32 °C).
+  - `day_quiet` (daytime, battery **not charging** — no real sun yet / overcast) → the curve.
     Priority is charging: while the battery isn't charging we keep the low night target so the HP
     doesn't ramp up and drain the pack off-solar (a cold dark morning stays gentle until the sun
     catches up). It raises to the day target only once the battery is genuinely charging (`day_full`).

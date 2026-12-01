@@ -19,8 +19,8 @@ co je naměřeno, co z toho plyne a co se má konkrétně udělat v `checker.py`
 
 Tři věci k implementaci, seřazeno podle poměru přínos/riziko:
 
-1. **Ekvitermní křivka** místo pevných 32/37 °C → 5–9 % elektřiny TČ
-2. **Setpoint garáže 23,5 → 10 °C** → jednořádkovka, odstraňuje latentní riziko
+1. ~~**Ekvitermní křivka** místo pevných 32/37 °C~~ ✅ nasazeno 1. 12. 2026, čeká na týden měření
+2. ~~**Setpoint garáže 23,5 → 7 °C**~~ ✅ hotovo 1. 12. 2026
 3. **Zápis stavu krbu do `control_state`** → bez něj se nedá měřit nic dalšího
 
 ---
@@ -179,7 +179,7 @@ takhle fungovalo" neplatí a nesmí se jím nic odůvodňovat.
 
 ## 4. Tickety
 
-### T1 — Ekvitermní křivka místo pevných 32/37 °C
+### T1 — Ekvitermní křivka místo pevných 32/37 °C ✅ NASAZENO 1. 12. 2026
 
 **Proč.** `checkHeatingSchedule` zapisuje do PG1[4] pevných 32 °C (noc /
 day-quiet) nebo 37 °C (day-full) bez ohledu na venkovní teplotu. Návrhový
@@ -225,14 +225,58 @@ Vedlejší přínos: nižší voda = ventily zůstanou otevřené déle místo c
 (teď čerpadlo běží 53 % času). Delší klidný běh na nižší frekvenci je pro
 kompresor lepší než časté starty.
 
-**Jak ověřit.** Nasadit samotnou křivku a nechat týden běžet. Porovnat
+**Jak ověřit.** Nasazeno samotné, běží od 1. 12. 2026. Za týden porovnat
 `hp.power` proti `hp.ambientTemperature` ve stejném pásmu venkovní teploty
 jako týden předtím. Nenasazovat spolu s T4, jinak se ty dva efekty nedají
 rozplést.
 
+### Co se při implementaci ukázalo
+
+Tři věci, na kterých to stálo víc než na samotné křivce:
+
+**Venkovní čidlo je čidlo čerpadla a při nečinnosti hlásí tepleji.** Za 356
+listopadových hodin, kdy kompresor část hodiny běžel a část stál, byl údaj
+při stání medián **+1,4 K** nad údajem za běhu (p90 +3,9 K) — bez ventilátoru
+si jednotka ohřeje vzduch ve skříni. Netlumeně by to snižovalo cíl přesně ve
+chvíli, kdy se čerpadlo chystá nastartovat. Proto tlumení s časovou
+konstantou 3 h, které stejně chce i setrvačnost domu: ekvitermní křivka má
+sledovat počasí, ne poslední poryv větru. Čte se lokálně (DPS 103, stejný
+registr jako `hp_monitor.py`) s vlastním throttlem — noční profil se
+nevyhodnocuje přes `HEATING_SCHED_INTERVAL`, takže bez něj by to byl Tuya
+dotaz každou sekundu.
+
+**Pásmo necitlivosti se musí měřit od zaokrouhlovací hranice, ne od
+zaokrouhlené hodnoty.** První verze to měla od hodnoty a dělala přesně to,
+čemu měla zabránit: křivka sedící na .5 je od svého vlastního cíle přesně
+0,5, takže ji jakýkoli závan větru překlopil sem a tam — test napočítal
+**21 přepnutí** za simulovaný den. Od hranice je pásmo 1,1 K křivky = 5 K
+venkovního vzduchu.
+
+**Zápisů je míň než dřív.** Přehráno přes skutečná hodinová data:
+
+```
+2025/26 (201 dní)   178 zápisů do PG1[4]  =  0,89 za den
+2026/27 (61 dní)     41 zápisů            =  0,67 za den
+```
+
+Stará verze zapisovala při každé změně režimu, tedy 3–4× denně. EEPROM na
+tom tedy vydělá, ne prodělá.
+
+Rozložení cílů za sezónu 2025/26 — pro srovnání, dřív to bylo pevných 32:
+
+```
+27 C:  138 h    28 C: 1564 h    29 C: 1362 h
+30 C: 1425 h    31 C:  292 h    32 C:   32 h
+```
+
+**Bezpečnostní meze.** `day_full` = křivka + 5 K, **zastropováno na starých
+37 °C**, takže nic nemůže vyjet tepleji než dnes. Bez venkovního údaje padá
+celá věc zpátky na pevných 32 a napíše to do logu jako
+`[bez venkovni teploty]`. Solar boost (50 °C) se nemění.
+
 ---
 
-### T2 — Setpoint garáže 23,5 → 10 °C
+### T2 — Setpoint garáže 23,5 → 7 °C ✅ HOTOVO 1. 12. 2026
 
 **Proč.** Garáž má cíl **23,5 °C** a měří 9–13 °C, takže **permanentně volá
 po teple**. Drží ji zavřenou jedině surplus branka (`__gateGarage`). Ta
@@ -242,8 +286,15 @@ chce o 11 K víc, než má.
 
 **Co udělat.** `target_garaz` na 10–12 °C (ochrana proti zámrzu + dílna).
 
-**Odhad.** Garáž bere 3,3 % odběru rozdělovače. Hlavní přínos není úspora,
-je to odstranění latentního rizika.
+**Hotovo 1. 12. 2026**, `heating_garaz` z 23,5 na **7,0 °C** — na majitelovu
+výslovnou žádost: *„do garáže topit nemusím, není na to energie."* Sedm je
+`minimalTemperature` z `config.ini`, tedy protizámrzová mez, kterou systém sám
+definuje. Garáž v listopadu klesla nejníž na 5,3 °C (průměr 11,7), takže
+výjimečně zavolá — a i pak ji surplus branka pustí jen při skutečném přebytku.
+
+**Odhad.** Garáž brala 3,3 % odběru rozdělovače. Hlavní přínos ale není
+úspora, je to odstranění natažené kuše: cíl 23,5 °C proti 27,8 m²
+neizolovaného prostoru stál a padal na jediné brance.
 
 ---
 
