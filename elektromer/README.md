@@ -11,6 +11,7 @@ commit 2024-12-15, ale `data.csv` se ručně dopisoval do května 2026.
 |---|---|
 | `data.csv` | odečty. Název zachován, aby notebook fungoval beze změny |
 | `Spotreba.ipynb` | původní notebook, **bez výstupů** (4,8 MB → 3,9 kB) |
+| `to_influx.py` | nasype odečty do InfluxDB, aby na ně dosáhl panel |
 
 ⚠ **Sloupce jsou STAVY počítadla, ne spotřeba.** Spotřeba za období je rozdíl
 dvou po sobě jdoucích řádků. Notebook to dělá sám; kdo sáhne po CSV přímo, ať
@@ -134,4 +135,49 @@ od října 2026 a `invertor_actual` má retenci jeden den.
 
 Odečty se dopisují ručně nahoru (soubor je řazený od nejnovějšího).
 Při každém přidání stojí za to zkontrolovat, že stavy směrem do minulosti
-neklesají — na tom se chytila ta nesrovnalost výš.
+neklesají — na tom se chytila ta nesrovnalost výš. `to_influx.py` to
+kontroluje při každém běhu a vypíše to.
+
+## Jak se to dostane na panel
+
+`data.csv` je pořád master — je to to, co se edituje při odečtu, a to, co
+čte notebook. Ale webový kontejner bind-mountuje **jen `web/`**, takže na
+tenhle adresář vůbec nedosáhne. Takže:
+
+```
+data.csv --to_influx.py--> InfluxDB `elektromer` --energy_monthly.py--> panel
+```
+
+```bash
+python3 elektromer/to_influx.py            # nasype, co tam ještě není
+python3 elektromer/to_influx.py --dry-run  # řekne co by udělal
+```
+
+Body jsou klíčované **UTC půlnocí** data odečtu, takže opakovaný běh je
+no-op a oprava řádku v CSV je přepis bodu. ⚠ Ta UTC půlnoc je úmyslná:
+odečet je *datum*, ne okamžik, a stejně stampuje svoje denní labely
+`invertor_daily`. Na lokální půlnoc to je v CET 23:00 předchozího dne a
+každý čtenář, co vezme `time[:10]`, má pak celou řadu o den vedle.
+
+## Měsíční řada: měřidlo dává součty, influx dává tvar
+
+Panel (`panel.karotka.cz`, Solár → **Měsíce**) kreslí sloupce po měsících:
+dole sklizeno z FVE, nahoře to, co naúčtovalo tohle měřidlo. Jak se z
+nepravidelných odečtů dělají měsíce, je v **`web/energy_monthly.py`**;
+podstatné je tohle:
+
+- **Měřidlo je jediná pravda o odběru ze sítě.** `gridPowerIn` z měničů je
+  energetická bilance zavřená z druhé strany (`load + do baterie − FVE`) a
+  proti měřidlu vychází **o 14–26 % nízko** — listopad 2026 766 vs 941 kWh,
+  leden 2026 893 vs 1034 kWh. Nikdy se tím měřidlo neopravuje; používá se
+  jen jeho **denní tvar**.
+- Každý interval mezi dvěma odečty se rozdělí na dny v poměru toho tvaru a
+  dny se sečtou po měsících. **Součet intervalu je tím přesný bez ohledu na
+  váhy**, takže systematický podstřel rekonstrukce se vykrátí.
+- **Od 2022-12 do 2025-03 odečty samy padají na konce měsíců**, takže tyhle
+  měsíce jsou přesné a nic se nedělí. Rozpočítává se 2025 od dubna a 2026
+  od dubna, plus všechno před 2023-11-26, kde influx ještě není.
+- Rozpočtený měsíc se v grafu kreslí **šrafovaně**. Odhad se nesmí tvářit
+  jako odečet.
+- **Únor 2026 nemá sloupec sítě vůbec** — interval s klesajícím počítadlem
+  (viz výš) se zahodí celý. Díra je čitelnější než vymyšlené číslo.

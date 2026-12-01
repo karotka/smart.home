@@ -1051,7 +1051,9 @@ function drawMonthStack(el, axis){
     var r = rows[i], pv = r.pv || 0, grid = r.grid || 0, tot = pv + grid;
     var h = Math.max(3, tot / max * 100);
     var tip = r.m + " · FVE " + kwh(pv) + " + síť " + kwh(grid) + " = " + kwh(tot) + " kWh"
-            + (r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "");
+            + (r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "")
+            + (r.house != null ? "\ndům " + kwh(r.house) + " kWh" : "")
+            + (r.hp != null ? ", z toho čerpadlo " + kwh(r.hp) + " kWh" : "");
     var seg = "";
     if (grid > 0)
       seg += '<div class="sc-seg grid' + (r.grid_src && r.grid_src !== "mer" ? " roz" : "")
