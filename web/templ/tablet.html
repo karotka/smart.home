@@ -153,7 +153,8 @@
   /* Months mode is a stack: what the array harvested at the bottom, what the
      meter billed on top, so the bar is the month's whole electricity and the
      split is where it came from. */
-  .sc-bar.stack{ background:transparent; flex-direction:column; justify-content:flex-end; }
+  .sc-bar.stack{ background:transparent; flex-direction:column; justify-content:flex-end;
+    position:relative; }
   .sc-seg{ width:100%; display:flex; align-items:flex-end; justify-content:center; min-height:0; }
   .sc-seg.pv{ background:var(--pv); }
   .sc-seg.grid{ background:var(--accent-dim); border-radius:2px 2px 0 0; }
@@ -165,6 +166,13 @@
      an allocation -- a figure that may have absorbed somebody's typo. */
   .sc-seg.grid.susp{ background:var(--crit); }
   .sc-seg .sv{ color:#10182a; text-shadow:none; }
+  /* Grid figure for a month whose blue segment is too thin to hold it. */
+  .sc-cap{ position:absolute; left:0; right:0; bottom:100%; margin-bottom:3px; text-align:center;
+    font-size:11px; font-weight:700; color:var(--accent-ink); font-variant-numeric:tabular-nums; }
+  .sc-cap.susp{ color:var(--crit-ink); }
+  .sc-cap.none{ color:var(--ink-faint); }
+  .sc-house{ position:absolute; left:-1px; right:-1px; height:0; pointer-events:none;
+    border-top:2px solid var(--ink); opacity:.85; }
   .sc-seg.grid .sv{ color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
   .sc-axis{ flex:0 0 auto; display:flex; gap:3px; }
   .sc-axis span{ flex:1 1 0; min-width:0; text-align:center; font-size:10px; font-weight:600;
@@ -180,6 +188,7 @@
     background-image:repeating-linear-gradient(135deg,
       rgba(255,255,255,.3) 0 3px, transparent 3px 7px); }
   .sc-key2 i.k-susp{ background:var(--crit); }
+  .sc-key2 i.k-house{ background:transparent; border-top:2px solid var(--ink); height:0; }
   /* forecast mode reuses the chart slot, but as a curve rather than bars */
   .sc-bars.curve{ display:block; position:relative; }
   .fc-svg{ width:100%; height:100%; display:block; }
@@ -590,6 +599,7 @@
             <span><i class="k-grid"></i>ze sítě — fakturační měřidlo</span>
             <span><i class="k-roz"></i>rozpočteno mezi měsíce</span>
             <span><i class="k-susp"></i>opřeno o sporný odečet</span>
+            <span><i class="k-house"></i>spotřeba domu (zbytek jsou ztráty)</span>
           </div>
         </div>
         </div>
@@ -1002,7 +1012,7 @@ function solMode(m){
   gEl("scDays").classList.toggle("active",   m === "days");
   gEl("scMonths").classList.toggle("active", m === "months");
   gEl("scFcast").classList.toggle("active",  m === "fcast");
-  gEl("scTot").hidden   = (m === "fcast");
+  gEl("scTot").hidden   = (m !== "days");
   gEl("scFcTot").hidden = (m !== "fcast");
   // Re-ask on every switch into months: the series only moves when a meter
   // reading is typed in, and that happens while the panel is up.
@@ -1062,25 +1072,56 @@ function drawMonthStack(el, axis){
             + (r.house != null ? "\ndům " + kwh(r.house) + " kWh" : "")
             + (r.hp != null ? ", z toho čerpadlo " + kwh(r.hp) + " kWh" : "");
     var seg = "";
+    // The grid figure is the point of this chart, and in summer its segment
+    // is a few pixels tall -- rotated text inside it just spills over the
+    // bar and reads as the month's total. So it is drawn ABOVE the bar, in
+    // the grid colour, and only sits inside the segment when the segment is
+    // tall enough to hold it. A month with no grid figure at all (February
+    // 2026, whose reading is mistyped) says so with a question mark rather
+    // than looking like a month nothing was bought in.
+    var gridPct = grid / max * 100;
+    var inside = gridPct >= 16;
     if (grid > 0)
       seg += '<div class="sc-seg grid'
            + (r.grid_src === "susp" ? " susp" : r.grid_src && r.grid_src !== "mer" ? " roz" : "")
-           + '" style="flex:' + grid.toFixed(1) + ' 1 0"><span class="sv">' + kwh(grid) + '</span></div>';
+           + '" style="flex:' + grid.toFixed(1) + ' 1 0">'
+           + (inside ? '<span class="sv">' + kwh(grid) + '</span>' : '') + '</div>';
     if (pv > 0)
-      seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0"></div>';
+      seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0">'
+           + (pv / max * 100 >= 16 ? '<span class="sv">' + kwh(pv) + '</span>' : '') + '</div>';
+    // What the house actually took that month, as a line across the bar.
+    // The bar is energy IN (harvest + purchase); the house gets less,
+    // because the battery round trip and the conversion lose some of it.
+    // In June 2026 that gap is 250 kWh on 1357 in -- without the line the
+    // summer bars look like consumption and they are not.
+    var houseLine = "";
+    if (r.house != null && tot > 0)
+      houseLine = '<div class="sc-house" style="bottom:'
+                + (Math.min(r.house, tot) / tot * 100).toFixed(1) + '%" title="dům '
+                + kwh(r.house) + ' kWh"></div>';
+    var cap = "";
+    if (grid > 0 && !inside)
+      cap = '<span class="sc-cap' + (r.grid_src === "susp" ? " susp" : "") + '">'
+          + kwh(grid) + '</span>';
+    else if (r.grid == null)
+      cap = '<span class="sc-cap none" title="chybně opsaný odečet, viz elektromer/README.md">?</span>';
     bars += '<div class="sc-bar stack' + (i === rows.length - 1 ? " last" : "")
-          + '" style="height:' + h.toFixed(1) + '%" title="' + tip + '">' + seg + '</div>';
-    var mm = r.m.slice(5);
-    lbl += '<span' + (mm === "01" ? ' class="jan"' : '') + '>'
-         + (mm === "01" ? r.m.slice(2, 4) : String(parseInt(mm, 10))) + '</span>';
+          + '" style="height:' + h.toFixed(1) + '%" title="' + tip + '">'
+          + cap + seg + houseLine + '</div>';
+    // Month number, and the year wherever it turns over -- "1/26", never a
+    // bare "26", which reads as a 26th month.
+    var mm = String(parseInt(r.m.slice(5), 10));
+    var jan = r.m.slice(5) === "01" || i === 0;
+    lbl += '<span' + (jan ? ' class="jan"' : '') + '>'
+         + (jan ? mm + "/" + r.m.slice(2, 4) : mm) + '</span>';
   }
   el.innerHTML = bars;
   axis.innerHTML = lbl;
   var gr = 0, pvs = 0;
   rows.forEach(function(r){ gr += r.grid || 0; pvs += r.pv || 0; });
   var t = gEl("scTitle");
-  if (t) t.textContent = "FVE + síť · " + rows.length + " měsíců · FVE "
-      + f1(pvs / 1000) + " MWh, síť " + f1(gr / 1000) + " MWh";
+  if (t) t.textContent = "Odkud byla elektřina · " + rows.length + " měsíců · FVE "
+      + f1(pvs / 1000) + " MWh, ze sítě " + f1(gr / 1000) + " MWh";
 }
 
 /* Forecast mode — expected production for today + tomorrow, with what was
