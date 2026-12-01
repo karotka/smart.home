@@ -149,11 +149,18 @@ def _allocate(meter, daily):
                         "interval skipped", d0, d1)
             continue
 
-        days = [d0 + timedelta(days=i) for i in range((d1 - d0).days)]
+        # A reading dated d is the state at the END of d -- it is taken in the
+        # evening and the whole series is written as month-end readings. So the
+        # interval is (d0, d1], not [d0, d1): the energy between a reading on
+        # 31 January and one on 29 February is February, exactly. With the
+        # other convention every such pair straddles a month boundary and the
+        # 27 months of 2023-2025 that are already exact get marked as
+        # allocations for the sake of one day.
+        days = [d0 + timedelta(days=i) for i in range(1, (d1 - d0).days + 1)]
         if not days:
             continue
 
-        haveInflux = d0 >= INFLUX_FROM
+        haveInflux = days[0] >= INFLUX_FROM
         if haveInflux:
             weights = [daily.get(d, 0.0) + DAILY_FLOOR_KWH for d in days]
         else:
@@ -244,8 +251,12 @@ def _readHp(hpClient):
         if key == _monthKey(today):
             hours = (today.day - 1) * 24 + datetime.now().hour + 1
         cov = min(1.0, n / float(hours)) if hours else 0.0
-        energy = e / cov if cov > 0.05 else e
-        out[key] = (energy, cov)
+        # Scaled up to the whole month: a gap in the recorder is not a month
+        # the pump stood still for. Below half coverage there is nothing to
+        # scale from and the month gets no figure -- better a hole than a
+        # number built out of a quarter of a month. Zero with good coverage
+        # IS a figure: in the summer of 2024 the pump simply did not run.
+        out[key] = (e / cov, cov) if cov > 0.5 else (None, cov)
     return out
 
 
@@ -285,7 +296,7 @@ def monthlySeries(firstMonth="2023-12"):
             "grid_est": round(inv.get("grid_est", 0.0), 1) or None,
             "house": round(inv["house"], 1) if inv.get("house") else None,
             "pv": round(inv["pv"], 1) if inv.get("pv") else None,
-            "hp": round(e, 1) if e else None,
+            "hp": None if e is None else round(e, 1),
             "hp_cov": round(cov, 2) if cov is not None else None,
         })
 

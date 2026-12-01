@@ -26,9 +26,8 @@ import csv
 import os
 import sys
 import configparser
-from datetime import datetime, time
+from datetime import datetime, timezone
 
-from dateutil import tz
 from influxdb import InfluxDBClient
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -38,7 +37,6 @@ CSV_PATH = os.path.join(BASE_DIR, "data.csv")
 CONFIG_PATH = os.path.join(BASE_DIR, os.pardir, "web", "conf", "config.ini")
 
 MEASUREMENT = "elektromer"
-LOCAL = tz.tzlocal()
 
 
 def readCsv(path=CSV_PATH):
@@ -123,10 +121,14 @@ def main():
     for day, vt, nt in rows:
         if have.get(day) == (vt, nt):
             continue
-        # Local midnight. The reading is a date, not a moment; anchoring it to
-        # UTC midnight would land it on the previous day for half the year and
-        # move it twice a year with DST.
-        stamp = datetime.combine(day, time(0, 0), tzinfo=LOCAL)
+        # ⚠ UTC midnight, deliberately. The reading is a DATE -- a label, not
+        # a moment -- and this is how `invertor_daily` stamps its day labels
+        # too, so the two series line up. Writing local midnight instead puts
+        # the point at 23:00 the previous day in CET, and every reader that
+        # does the obvious `time[:10]` then has the whole series off by one
+        # day: it cost an evening here before the off-by-one showed up as the
+        # last reading reading "30. 11." for a meter read on 1 December.
+        stamp = datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
         points.append({
             "measurement": MEASUREMENT,
             "time": stamp.isoformat(),
