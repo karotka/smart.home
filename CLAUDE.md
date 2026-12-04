@@ -453,6 +453,39 @@ at these real currents.
 >   current goes up; until then lowering the bottom is the whole of the win, because it spends
 >   another volt of battery before any import starts.
 >
+>
+> **What the band actually buys, measured over 72 h to 2026-12-04 20:00.** The owner asked the
+> right question — *how long does it even last on battery?* — and the answer is the argument for
+> moving both settings at once:
+>
+> | | |
+> |---|---|
+> | time in mode `L` (bypass) | **78 %** |
+> | house energy from the grid | **143.2 of 172.3 kWh = 83 %** |
+> | battery phases | 76, median **7 min**, 15.1 h in total |
+> | grid phases | 88, median 23 min |
+>
+> Seventy-six handbacks in three days, each worth ~0.38 kWh. The bank is 742 Ah ≈ 37 kWh nominal
+> (`pack_capacity_ah`) and it is delivering the house seven minutes at a time.
+>
+> ⚠ **The reason is IR sag, not capacity: the band is narrower than the sag at household load.**
+> `internal_ohm = 0.015`, so 5 kW ≈ 100 A costs **1.5 V** the instant the load lands — more than
+> half of a 2 V window. The transfer logs show it directly: phases that start at 5 kW last
+> **2 minutes** and end at 48.9-49.1 V, nowhere near the 48.0 V setpoint, because the *loaded*
+> reading is what trips it. Only at 1.3-2.2 kW does a phase run 20-56 min and genuinely reach
+> 47.9 V. So `PBCV48.0` is not being reached on most cycles and lowering it further would do
+> less than it looks.
+>
+> **Nothing is misconfigured — there is simply no winter mode.** `batteryVoltageFastCharge` is
+> 58.0 V and `solarMaxChargingCurrent` is 160 A; the bank hit 58.4 V in August. December's
+> `max(batteryVoltage)` is **50.1 V**. PV cannot fill 37 kWh in December and the only mains
+> charging the firmware allows is 2 A = 100 W, which is why the pack sits at the bottom of its
+> range and cycles in a 2 V window around the clock.
+>
+> **Hence `PBDV51` and `MUCHGC` are one change, not two.** Raising the top alone lengthens the
+> climb (0.35 V/h at 2 A → ~2.5 h per cycle) and raising the current alone leaves the window too
+> narrow to survive the sag. Together: a 3 V window that a 5 kW load no longer clears instantly,
+> refilled in ~15 min at 20 A instead of ~2.5 h.
 > ⚠ **Mains present at the terminals is not mains in use, and the breaker is not ours to read.**
 > The owner switches it independently and the monitor has no sight of it, so *never* infer the
 > grid's involvement from `gridVoltage` or from anything about the breaker. The inverter reports
