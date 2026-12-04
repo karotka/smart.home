@@ -67,6 +67,22 @@ clean discharge on record.
 | lfp-1 | 16S | 54.8 Ah | — | 0 | 200 / 200 A | — |
 
 Cell over/under-voltage protection **[M]**: NMC 4.19–4.20 V / 2.82–2.90 V, LFP 3.650 / 2.500 V.
+
+⚠ **Never read the BMS `soc` field as the cells' state of charge.** Measured 2026-12-04, the
+bank at a 48.7 V bus: `battery-1` 2 %, `battery-3` 0 %, `battery-4` 0 %, `battery-5` 1 %, with
+every NMC cell sitting at **3.476 V**. On a 14S NMC pack that is roughly **30 %**, not 1 %. Four
+of the six coulomb counters have drifted to zero; only `battery-2` (39 %) agreed with its own
+cell voltages. `lfp-1` is the exception and for a real reason — 3.047 V/cell on LFP *is* near
+empty, so its 1 % was about right. **Judge this bank by cell voltage per chemistry, and use the
+counters only for a pack whose counter was recently anchored by a full charge.**
+
+⚠ **"Empty" means empty *for this bank*, which is not the same as empty cells.** The 10-13
+calibration above fixes the reference: genuinely empty was `lfp-1` at 3.017 V/cell, and at that
+moment the NMC cells were at **3.44 V** — which is why the NMC side only ever took "~70 % of a
+full NMC cycle". **The LFP sets the floor of the shared bus and the bottom ~30 % of the NMC
+capacity is stranded below it**, permanently unreachable in this configuration. So a bank at the
+bottom of its usable window still reads ~30 % at the NMC cells, and both statements are true.
+
 Those suit every cell type in the bank, so the one remaining unknown part number blocks
 nothing operationally — it matters for lifetime estimates, not for settings.
 

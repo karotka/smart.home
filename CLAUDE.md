@@ -459,6 +459,15 @@ at these real currents.
 > `PBDV51.0` → `ACK`, field 22 `50.0` → `51.0`. Back-to-utility stays 48.0 V, so the band is now
 > **48.0 - 51.0 V charged at 20 A** and the 45.5 V shutdown is untouched.
 >
+> ⚠ **`PBCV` must not go below 48.0 V, and the reason is the LFP, not the inverter.** The bus is
+> shared by five 14S NMC packs and one 16S LFP, so one bus voltage is two different cell voltages:
+> 48.0 V is **3.00 V/cell** on the LFP — exactly its floor — and only 3.43 V/cell on the NMC. 47 V
+> would be 2.94 V and 46 V 2.88 V on the LFP, i.e. the cliff below 3.0 V, for almost no extra
+> energy. Earlier in this work lowering `PBCV` further was floated as the cheap next lever; it is
+> **not available**. `PBDV51.0` is fine for both chemistries (3.19 V/cell LFP, 3.64 V/cell NMC
+> against a 4.19 V OVP). See `BATTERY_PACKS.md` for why the bank reads ~30 % at the NMC cells while
+> being genuinely at the bottom of its usable window.
+>
 > ⚠ **`MUCHGC` takes three digits, not two.** `MUCHGC20` is **NAKed**, although
 > `invertor/doc/isolar.rs232.html` §2.16 writes the command as `MUCHGC**` and the current value
 > reads back as a bare `2`. `MUCHGC020` is accepted. Match the width of what `QMUCHGCR` returns
