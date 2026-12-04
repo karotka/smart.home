@@ -454,6 +454,34 @@ at these real currents.
 >   another volt of battery before any import starts.
 >
 >
+>
+> **Done on 2026-12-04 20:4x, both halves.** `MUCHGC020` → `ACK`, field 13 `002` → `020`;
+> `PBDV51.0` → `ACK`, field 22 `50.0` → `51.0`. Back-to-utility stays 48.0 V, so the band is now
+> **48.0 - 51.0 V charged at 20 A** and the 45.5 V shutdown is untouched.
+>
+> ⚠ **`MUCHGC` takes three digits, not two.** `MUCHGC20` is **NAKed**, although
+> `invertor/doc/isolar.rs232.html` §2.16 writes the command as `MUCHGC**` and the current value
+> reads back as a bare `2`. `MUCHGC020` is accepted. Match the width of what `QMUCHGCR` returns
+> (`002 010 020 …`), not the width in the protocol doc.
+>
+> ⚠ **These are DC amps at the battery, not AC amps off the grid** — `MUCHGC`, `MNCHGC` and
+> `solarMaxChargingCurrent` alike. 20 A ≈ 1 kW ≈ **4.7 A AC**, not 4.6 kW. The proof is in the
+> snapshot: `solarMaxChargingCurrent = 160` would be 36 kW of AC on a 10 kW unit, and is 8 kW of
+> DC, which is what its MPPT actually is. The owner read 20 A as a breaker figure and was right to
+> stop and ask — the factor is 4.5.
+>
+> **Breaker ratings (owner, 2026-12-04): output 40 A, input 32 A.** This **corrects
+> `invertor/doc/manual-easun-10kw.md`**, which said the load hangs on "jediný 16A jistič". It
+> cannot: measured over 72 h, the bypass load passes 16 A for 651 of 3326 bypass minutes and peaks
+> at 34.9 A. Against the real 32 A, the headroom left by a 20 A DC charge (27.3 A for the house) is
+> exceeded for **45 minutes in 55 h of bypass (1.4 %)**, and the breaker's own 32 A for 3 minutes
+> (0.1 %), which is inside a C-curve's thermal tolerance.
+>
+> ⚠ **`[Charge]` in the Pi's ini has no `enabled` key**, so `chargeEnabled` falls back to its
+> `True` default and the daemon *does* write `MNCHGC`. It writes 80 A (`stages = 60.0:80` is above
+> any reachable voltage, so `default_current` always wins), and 80 A of *total* charge current is
+> above the 20 A utility cap, so it does not fight `MUCHGC`. Lower that default below 20 and it
+> would.
 > **What the band actually buys, measured over 72 h to 2026-12-04 20:00.** The owner asked the
 > right question — *how long does it even last on battery?* — and the answer is the argument for
 > moving both settings at once:

@@ -227,8 +227,11 @@ po přetížení). Zapnuto 26. 10. (`PEu` → ACK), ověřeno v QFLAG.
 
 **d) Program 23 — bypass při přetížení z baterie.**
 Vypnutý (`b` mezi zakázanými). Při zapnutí by měnič při přetížení v bateriovém
-režimu přepnul na síť místo FAULT. U nás by tím zátěž spadla na jediný
-16A jistič, takže zatím nechat vypnuté.
+režimu přepnul na síť místo FAULT, takže by zátěž spadla na vstupní jistič.
+Ten je **32 A** (výstupní 40 A, majitel 4. 12. 2026) — ne 16 A, jak tady
+stálo původně; měření za 72 h dává v bypassu špičku 34,9 A a nad 16 A to jde
+651 z 3326 minut, což by na šestnáctce padalo denně. I tak zatím nechat
+vypnuté: p99 zátěže je 29,2 A a rezerva do 32 A je malá.
 
 **e) Spotřeba naprázdno je 75 W.**
 Tím je zodpovězená otevřená otázka u dopočtu PV z bilance — idle člen měniče
