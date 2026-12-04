@@ -103,14 +103,15 @@ def main():
     for ip, dev in found.items():
         did = dev.get("gwId") or dev.get("id")
         if did:
-            found_by_id[did] = ip
+            found_by_id[did] = (ip, dev.get("productKey"))
     print("found %d unique device(s) on the wire" % len(found_by_id))
     print()
 
     changes = []
     for did, dev in by_id.items():
         old_ip = dev.get("ip")
-        new_ip = found_by_id.get(did)
+        seen = found_by_id.get(did)
+        new_ip = seen[0] if seen else None
         name = dev.get("name", "?")
         if new_ip and new_ip != old_ip:
             marker = " (HEAT PUMP)" if did == HP_DEVICE_ID else ""
@@ -122,13 +123,30 @@ def main():
         else:
             print("missing %-28s last=%s (not seen on wire)" % (name[:28], old_ip))
 
-    for did, ip in found_by_id.items():
+    for did, (ip, pkey) in found_by_id.items():
         if did not in by_id:
-            pkey = found.get(ip, {}).get("productKey", "?")
-            print("new     id=%s ip=%s pkey=%s" % (did, ip, pkey))
+            print("new     id=%s ip=%s pkey=%s" % (did, ip, pkey or "?"))
+
+    # A third thing can cut a device off from the web, and it is the quietest
+    # of the three: **productKey missing from the snapshot**. It is not used
+    # to talk to the device at all, only to classify it, so the device answers
+    # every poll on the wire and still never appears on /light.html -- which
+    # is how the "Aquarium" switch was absent from the listing until
+    # 2026-12-04. Only hand-added rows have it empty; the broadcast always
+    # carries it, so filling it in is free and permanent.
+    pkeyed = []
+    for did, dev in by_id.items():
+        seen = found_by_id.get(did)
+        if not seen or not seen[1] or dev.get("productKey"):
+            continue
+        print("PKEY    %-28s productKey filled in (%s)"
+              % (dev.get("name", "?")[:28], seen[1]))
+        dev["productKey"] = seen[1]
+        pkeyed.append(did)
 
     print()
     print("%d device(s) need an IP update" % len(changes))
+    print("%d device(s) need a productKey" % len(pkeyed))
 
     rekeyed = []
     if use_cloud:
@@ -146,7 +164,7 @@ def main():
             rekeyed.append(did)
         print("%d device(s) need a key update" % len(rekeyed))
 
-    if not changes and not rekeyed:
+    if not changes and not rekeyed and not pkeyed:
         return
     if write:
         with open(SNAPSHOT_PATH, "w") as f:

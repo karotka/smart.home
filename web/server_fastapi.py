@@ -376,11 +376,16 @@ def light(request: Request):
     # /windows.html, the camera and the heat-pump unit have their own
     # dashboards — listing all of them on /light.html was the source
     # of the "neaktuálni" feel.
-    SWITCH_PKEYS = {"keyjup78v54myhan", "keyuh3jxk9wu8ruj"}
+    #
+    # ⚠ The list lives in [Lights].switchProductKeys so this and
+    # lights_poller.py cannot drift. They have to agree: this decides what the
+    # page draws, the poller decides what has a state in Redis, and a device
+    # that passes only one of the two is either a box that never updates or a
+    # state nobody reads.
     for _id, device in conf.Tuya.devices.items():
         if not device.get("name") or not device.get("ip"):
             continue
-        if device.get("productKey") not in SWITCH_PKEYS:
+        if device.get("productKey") not in conf.Lights.switchProductKeys:
             continue
         value, _ = _read(device["id"])
         devices.append({

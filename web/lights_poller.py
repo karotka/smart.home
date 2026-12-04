@@ -29,7 +29,6 @@ import redis
 import tinytuya
 
 POLL_INTERVAL_S    = 30
-SWITCH_PKEYS       = {"keyjup78v54myhan", "keyuh3jxk9wu8ruj"}
 REDIS_KEY_PREFIX   = "light_state_"
 TUYA_SOCK_TIMEOUT  = 5
 TUYA_RETRY         = 2
@@ -96,6 +95,14 @@ def _loadDevices():
     tuya_rediscover.py's IP updates propagate without a poller
     restart."""
     cp = _loadIni()
+    # ⚠ Must stay the same list server_fastapi.py filters /light.html with --
+    # hence the shared ini key rather than a constant in each file. A switch
+    # this poller skips has no state in Redis and renders as a dead box.
+    switch_pkeys = {
+        p.strip()
+        for p in cp["Lights"].get("switchProductKeys", "").split(",")
+        if p.strip()
+    }
     # The relays live in [Lights].items as a Python-literal dict.
     relays_src = eval(cp["Lights"]["items"])
     relays = [
@@ -107,7 +114,7 @@ def _loadDevices():
         snap = json.load(f)
     tuya_switches = [
         d for d in snap.get("devices", [])
-        if d.get("productKey") in SWITCH_PKEYS
+        if d.get("productKey") in switch_pkeys
         and d.get("name") and d.get("ip")
     ]
     return relays, tuya_switches

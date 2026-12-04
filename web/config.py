@@ -274,6 +274,14 @@ class Config():
         def __init__(self, config):
             self.httpConn = int(config["Lights"]["httpConn"])
             exec("self.items=%s" % config["Lights"]["items"])
+            # Empty rather than a built-in default on purpose: a typo in the
+            # ini should show up as an empty switch list, not as a filter that
+            # quietly disagrees with lights_poller.py's copy.
+            self.switchProductKeys = {
+                p.strip()
+                for p in config["Lights"].get("switchProductKeys", "").split(",")
+                if p.strip()
+            }
 
 
         def status(self, ip, port):
