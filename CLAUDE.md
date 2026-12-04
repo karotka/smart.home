@@ -12,7 +12,18 @@ tunnel, or certs.
 |------|------|------|
 | **home** | `192.168.0.224` (Ubuntu 24.04, amd64) | **Everything runs here**: web app (Docker), all daemons, Redis :6379, Mosquitto :1883 + :8884(WS), InfluxDB :8086, Grafana :3000, Frigate NVR :5000. SSH `karotka@192.168.0.224` (sudo pw `aaa`). |
 | **cml** (Pi4) | `192.168.0.222` (Raspberry Pi OS) | Legacy front door — nginx + Cloudflare tunnel only. **Being retired**: the proxy layer is now mirrored onto .224 (both tunnel connectors live). SSH `pi@192.168.0.222` (passwordless sudo). |
-| BMS Pi | `192.168.1.225` | Runs `bms.monitor.pi` BLE daemon. |
+| **invertor** (Pi) | eth0 `192.168.0.24`, wlan0 `192.168.1.225` | Reads the inverter (`invertor-second.service`) **and** runs the `bms-monitor-pi` BLE daemon. SSH `pi@192.168.1.225`, repo at `/home/pi/smart.home` (not `~/git/`). |
+
+⚠ **The LAN is one flat `/23`**, so `192.168.0.0`–`192.168.1.255` is a single subnet and an
+address in `192.168.1.x` is not a second network. Hosts answer on whichever interface holds the
+address you dialled: the inverter Pi is `192.168.0.24` by cable and `192.168.1.225` by WiFi, both
+up at once. `192.168.0.225` has never been one of its addresses — a ping there failing means
+nothing. Chasing that cost half an hour on 2026-12-04.
+
+⚠ **The inverter's CH341 is on `/dev/ttyUSB1`, not `ttyUSB0`** — an FTDI temperature board took
+`ttyUSB0` in plug order. Numbers move; `/dev/serial/by-id/usb-1a86_*` does not. `send_command.py`
+accepts that glob, and pointed at `ttyUSB0` it reads "(zadna odpoved)" and looks like a dead
+link. The daemon resolves it correctly, so fresh rows in InfluxDB prove nothing about `ttyUSB0`.
 
 **Entry paths** (detail in `servers.conf/README.md`): remote `home.karotka.cz` / `panel.karotka.cz`
 via Cloudflare tunnel → nginx :80 (basic-auth; LAN `192.168.0.0/16` skips it); LAN direct
@@ -426,6 +437,21 @@ at these real currents.
 > crawled up on the 2 A trickle for 3 h 08 to 50.1, went back to battery, fell to 49.0 in two
 > hours and sat on the grid another 2 h 36 — **5 h 44 and 5.0 kWh imported in two cycles**. A
 > trickle that small cannot cross a 1 V band faster than the house empties it.
+>
+> **Half-done on 2026-12-04, deliberately.** `PBCV48.0` → ACK, field 8 and its mirror field 25
+> read back `48.0`; the band is now 48.0 - 50.0 V. The owner also approved raising the
+> re-discharge point to 51.5 V and **that was not written**, for two reasons found while doing it:
+>
+> * `PBDV` has a **1 V step** on a 48 V unit (the protocol doc gives 24.0…29.0 in 0.5 V for a
+>   24 V unit, so ×2), exactly as program 12 does. 51.5 V is below resolution; the choice is 51
+>   or 52.
+> * More to the point, **raising the top of the band fights `mainsMaxChargingCurrent = 002`.**
+>   The measured climb rate on that 2 A trickle is 1.1 V in 3 h 08, so ~0.35 V/h. From a 48 V
+>   transfer point, 51 V is ~8.5 h of bypass and 52 V is ~11 h — the unit would hold the house on
+>   the grid all night instead of cycling, importing the full load the whole time rather than
+>   the 5.0 kWh the cycling cost. Widening the top is only worth doing **after** the mains charge
+>   current goes up; until then lowering the bottom is the whole of the win, because it spends
+>   another volt of battery before any import starts.
 >
 > ⚠ **Mains present at the terminals is not mains in use, and the breaker is not ours to read.**
 > The owner switches it independently and the monitor has no sight of it, so *never* infer the

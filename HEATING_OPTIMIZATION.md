@@ -54,8 +54,16 @@ Shoda na desetinu. Elektrická data tedy stojí na skutečném měřiči, ne na
 registru výrobce — a **nabíjení elektromobilu je tím pádem z čísel TČ venku**,
 sedí jen do „spotřeby domu".
 
-Nevyužité: **DPS 17 = kumulativní počítadlo kWh** (teď 251). Nikde se
-nezapisuje. Viz ticket T3.
+Nevyužité: **DPS 17**, nikde se nezapisuje. Viz ticket T3.
+
+⚠ **Není to kumulativní počítadlo**, jak tu stálo původně. Měřeno 4. 12. 2026:
+`251` (1. 12. 14:34) → `130` (18:16) → `104` (18:23). Dvakrát klesl, a odometr
+klesnout nemůže. Navíc šest minut po sobě stál na `104`, přitom čerpadlo bralo
+140,5 W — a `19` i `18` stály taky, čili ta zásuvka na `status()` vrací
+**naposledy odeslané** hodnoty, ne čerstvé čtení. Co `17` opravdu znamená
+(přírůstek od posledního hlášení? registr, co se při čtení nuluje?) se z
+jednoho odpoledne určit nedá; pozná se to až na denním záznamu podle tvaru:
+monotónní rampa = odometr, pilovitý tvar = přírůstek.
 
 ---
 
@@ -310,8 +318,11 @@ rekonstrukci z teploty obýváku.
 1. Do `state_recorder.py` přidat `fire_active` = `temp_sensor_10178502 > 25,0`
    s hysterezí (zapnout nad 25,0, vypnout pod 24,6), vedle ostatních polí
    `control_state`.
-2. Zapisovat **DPS 17** z „TČ switch" (kumulativní kWh, teď 251) — je to
-   nezávislá kontrola proti integraci `hp.power` a přežije výpadek démona.
+2. Zapisovat **DPS 17** z „TČ switch" — ale **ne jako kontrolu proti
+   integraci `hp.power`**, a hlavně ne s tím, že „přežije výpadek démona".
+   Oboje platilo jen pod domněnkou, že je to odometr, a ta je vyvrácená (viz
+   kapitola 1). Zapisovat ho má smysl proto, aby se z denního tvaru poznalo,
+   co ten registr vlastně je; teprve pak se dá rozhodnout, k čemu je.
 3. **Měřič elektromobilu** (majitel ho pořizuje, 1. 12. 2026). Až bude,
    zavést ho stejnou cestou jako čerpadlo, ať „ostatní" v denní bilanci
    konečně něco znamená. Podle nabíjecího výkonu:
