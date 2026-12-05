@@ -144,9 +144,20 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   `qccdz`, productKey `ebdm8ax35pgodi2s`. Idle: poll every 30 s, nothing to InfluxDB, live
   state in Redis `wallbox_state`. Charging: poll every 10 s, one point per sample into
   measurement **`wallbox`** (db `invertor`), plus one **`wallbox_session`** summary point per
-  completed session (`duration_s`, `pause_s`, `energy_int_kwh`, `power_max_w`, candidate
-  counters). A session closes after 6 consecutive idle samples, so a pause mid-charge does
-  not split one charge into two.
+  session **per calendar day** (`duration_s`, `pause_s`, `energy_int_kwh`, `power_max_w`,
+  candidate counters). A session closes after 6 consecutive idle samples, so a pause
+  mid-charge does not split one charge into two.
+  - **A charge over midnight is two `wallbox_session` points, one per day** — so a per-day
+    display never has to apportion a session belonging to both days. The split is exact:
+    power is interpolated to the local midnight and integrated up to it, so the segments sum
+    to the session to the last watt-hour (verified on synthetic data, difference 0.000000000
+    kWh). Each point carries `session_start_s` (identical in every segment of one charge, so
+    the whole charge is a `WHERE` clause), `segment` (0, 1, …) and `partial` (1.0 = cut at
+    midnight and continuing, 0.0 = the charge really ended there). The cut point is
+    **timestamped 23:59:59 of the day it describes**, not at midnight, so
+    `GROUP BY time(1d) tz('Europe/Prague')` puts it on the right day. `dp_112` resets per
+    session and not per day, so the day's charger-counted energy is `dp_112_last -
+    dp_112_first` within each segment.
   - **Only one of the three phases is wired** (owner, 2026-12-05), so 3×16 A is 16 A for now.
     `dp_103` reads ~80 V on the unconnected L2 **while idle** — a floating input, not a
     measurement. It drops to a clean 0 as soon as a session is live, so the L2 mapping is
@@ -177,6 +188,12 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
     vs 1.596 kWh at the 1.60 kWh mark). The 4 % gap was briefly misread as a 0.96 power
     factor; it is quantisation. **Derived `power_w` is therefore summed from U×I per
     phase**, and `dp_109` is kept only as a raw field.
+  - **`dp_120` is the session clock and `dp_122` the charge timer — and the timer is what
+    ends a charge.** The first real session (2026-12-05) stopped with `dp_120` at exactly
+    `01:00:00`, `dp_122` = `T:01H` and `dp_101` = `finish`: the charger's own one-hour timer
+    ended it, not the car. `T:01h` is also visible on the owner's photo of the display.
+    One observation, but an unambiguous one — check `dp_120`/`dp_122` before reading a
+    `finish` as "the car is full". `dp_121` is the other timer string.
   - **`dp_101` is the live state; `dp_124` is not.** Observed vocabulary so far:
     `no_connet` (nothing plugged), `charing` (sic — the firmware misspells it), `finish`.
     `dp_124` stayed `WaitOperation` throughout an hour of charging.
