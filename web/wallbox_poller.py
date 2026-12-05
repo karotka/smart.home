@@ -19,9 +19,12 @@ renegotiation) does not split one session into two.
 
 The vendor's private DPS range 101-125 is not in the Tuya cloud schema and
 the community mappings disagree about the divisors — most sources read the
-per-phase currents as tenths, one teardown as hundredths. Worse, the local
-dump taken with no car attached is missing the DP the sources call session
-energy, which means it very likely only appears once a session exists.
+per-phase currents as tenths, one teardown as hundredths.
+
+And the device does not volunteer its full set: a plain `status()` returned
+21 DPS with no 112, 116 or 117 in them. Naming 112 in `updatedps()` brought
+back 24, the other two included. So the DPS list is not a fixed property of
+the firmware to be written down once — it is whatever was last asked for.
 
 So this does not poll a fixed list and does not trust a mapping. It writes
 whatever `status()` returns, field `dp_<n>` per DPS, and additionally the
@@ -224,12 +227,18 @@ def write(influx, line):
             raise RuntimeError("influx returned %s" % r.status)
 
 
-def sample_fields(dps, derived):
+def sample_fields(dps, derived, charging):
+    """One sample as InfluxDB fields: the derived values, every DPS raw,
+    and the flag that says which side of the threshold this sample fell
+    on. `charging` is a parameter and not a constant because samples
+    inside the grace window are written with it clear — a pause mid-
+    session is data, and a flag the caller has to remember to patch is a
+    flag that will eventually be wrong."""
     fields = dict(derived)
     for dp, v in dps.items():
         if isinstance(v, (str, int, float, bool)):
             fields["dp_" + dp] = v
-    fields["charging"] = 1.0
+    fields["charging"] = 1.0 if charging else 0.0
     return fields
 
 
@@ -279,7 +288,7 @@ class Session:
         # register, its first and last value are here next to the
         # integral, which is how the mapping gets settled from one
         # session instead of from a forum post.
-        for dp in ("112", "118", "119", "115", "125"):
+        for dp in ("112", "115", "116", "117", "118", "119", "125"):
             a, b = self.dp_first.get(dp), self.dp_last.get(dp)
             if isinstance(a, (int, float)) and not isinstance(a, bool):
                 f["dp_%s_first" % dp] = float(a)
@@ -321,7 +330,7 @@ def main():
     args = ap.parse_args()
 
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s",
-                        level=logging.DEBUG if args.once else logging.INFO)
+                        level=logging.INFO)
 
     cp = _loadIni()
     influx = (cp["Influx"].get("host"), cp["Influx"].get("port"),
@@ -341,7 +350,8 @@ def main():
             print("  %-18s %s" % (k, derived[k]))
         print("\ncharging: %s" % isCharging(derived))
         print("\n-- line it would write --\n%s"
-              % line_protocol(MEASUREMENT, sample_fields(dps, derived)))
+              % line_protocol(MEASUREMENT,
+                              sample_fields(dps, derived, isCharging(derived))))
         return
 
     db = redis.Redis(cp["Db"]["host"], int(cp["Db"]["port"]))
@@ -377,16 +387,15 @@ def main():
                     session.add(now, derived, dps)
                 if not args.dry_run:
                     write(influx, line_protocol(
-                        MEASUREMENT, sample_fields(dps, derived)))
+                        MEASUREMENT, sample_fields(dps, derived, True)))
             elif session is not None:
                 idle_run += 1
                 # Keep recording through the grace window: a pause inside a
                 # session is data, and dropping it would leave a hole that
                 # looks like a missed poll.
                 if not args.dry_run:
-                    f = sample_fields(dps, derived)
-                    f["charging"] = 0.0
-                    write(influx, line_protocol(MEASUREMENT, f))
+                    write(influx, line_protocol(
+                        MEASUREMENT, sample_fields(dps, derived, False)))
                 session.add(now, derived, dps)
                 if idle_run >= IDLE_SAMPLES_TO_CLOSE:
                     s = session.summary(now)
