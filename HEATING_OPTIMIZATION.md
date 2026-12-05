@@ -334,7 +334,7 @@ rekonstrukci z teploty obýváku.
    Zapisuje `web/wallbox_poller.py` (`wallbox_poller.service` na hostu), do
    InfluxDB **jen když auto skutečně bere proud**: měření `wallbox` po
    vzorcích a `wallbox_session` jeden bod na nabití. Denní podíl auta je pak
-   `SELECT sum(energy_int_kwh) FROM wallbox_session`, takže „ostatní" v denní
+   `SELECT sum(energy_wh) / 1000 FROM wallbox_session`, takže „ostatní" v denní
    bilanci konečně něco znamená.
    - ⚠ **Dělitele v `DERIVED` jsou provizorní** — privátní rozsah 101–125
      není v cloud schématu a zdroje se neshodují (proudy po desetinách vs po

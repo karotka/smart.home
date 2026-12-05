@@ -52,10 +52,11 @@ does not describe this unit.
 ## What the session summary is and is not
 
 `wallbox_session` holds **one number per session per calendar day**: the
-energy. Nothing else — the day is the point's own timestamp:
+energy in **whole watt-hours**. Nothing else — the day is the point's own
+timestamp:
 
-    SELECT sum(energy_int_kwh) FROM wallbox_session WHERE time > now() - 30d
-    SELECT sum(energy_int_kwh) FROM wallbox_session
+    SELECT sum(energy_wh) FROM wallbox_session WHERE time > now() - 30d
+    SELECT sum(energy_wh) / 1000 FROM wallbox_session
       WHERE time > now() - 30d GROUP BY time(1d) tz('Europe/Prague')
 
 Duration, peak, average, sample count and the DPS counters are computed and
@@ -299,7 +300,11 @@ def derive(dps):
         # Only if the per-phase values are missing entirely.
         p = float(dps["109"]) * 100.0
         out["power_from_dp109"] = 1.0
-    out["power_w"] = p
+    # Same reason as session_point: U*I summed over three phases produces a
+    # float tail (1679.4900000000002) that no sensor here justifies. 0.1 W
+    # and 0.01 A are finer than the device resolves.
+    out["power_w"] = round(p, 1)
+    out["current_total_a"] = round(out["current_total_a"], 2)
 
     return out
 
@@ -517,7 +522,16 @@ def session_point(summary):
     the accumulator is reset the moment a segment closes and reading it a
     line too late would silently store an energy one interval short.
     """
-    return {"energy_int_kwh": summary["energy_int_kwh"]}
+    # Whole watt-hours, not kWh. The charger's own counter steps in 0.1 kWh
+    # and the integral agrees with it to a few tenths of a percent, so
+    # 1.6836994358404385 was noise dressed as precision. In Wh the same
+    # number is the integer 1684: nothing to round in a query, nothing to
+    # mis-read in a table, and no float tail to store or compress.
+    #
+    # Divide by 1000 for kWh:
+    #   SELECT sum(energy_wh) / 1000 FROM wallbox_session
+    #     WHERE time > now() - 30d GROUP BY time(1d) tz('Europe/Prague')
+    return {"energy_wh": float(round(summary["energy_int_kwh"] * 1000.0))}
 
 
 # ---------------------------------------------------------------- loop

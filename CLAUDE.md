@@ -144,8 +144,10 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   `qccdz`, productKey `ebdm8ax35pgodi2s`. Idle: poll every 30 s, nothing to InfluxDB, live
   state in Redis `wallbox_state`. Charging: poll every 10 s, one point per sample into
   measurement **`wallbox`** (db `invertor`), plus one **`wallbox_session`** point per session
-  **per calendar day** holding **`energy_int_kwh` and nothing else** — the day is the point's
-  own timestamp. A session closes after 6 consecutive idle samples, so a pause mid-charge
+  **per calendar day** holding **`energy_wh` and nothing else** — whole watt-hours, and the
+  day is the point's own timestamp (`sum(energy_wh) / 1000` for kWh). Watt-hours because the
+  integral's real accuracy is tenths of a percent, so `1.6836994358404385` kWh was noise
+  dressed as precision; the integer **1684** says the same thing with nothing to round. A session closes after 6 consecutive idle samples, so a pause mid-charge
   does not split one charge into two.
   - **Duration, peak, average, sample count and the `dp_112` counter go to the journal, not
     to InfluxDB**, because every one of them is recoverable from the `wallbox` series and
