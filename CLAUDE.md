@@ -268,13 +268,26 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   - Every numeric field goes to InfluxDB as **float, booleans included**. Influx pins a
     field's type on first write and rejects later points that disagree; an undocumented DPS
     that one day reports 0.5 where it reported 0 would silently drop the series.
-  - The poller **never writes a DPS**, so it cannot start, stop or re-rate a charge in
-    progress. Writes are possible and now mapped — start/stop via `dp_124`, duration via
-    `dp_119`, current via `dp_114` (6–16 A while `dp_113` = `Max16A`) — but each one is a
-    write to an EV charger with a car on the cable and needs the owner's say-so. The one
-    time it was done (2026-12-05, to restart a charge the hour limit had latched off) it was
-    done one DPS at a time with a read-back after each, with `/tmp/wbtest/wb_set.py` on
-    .224, not from the service.
+  - ⚠ **The poller resumes a stalled charge, so it does write to the charger** (owner's
+    call, 2026-12-05: "pokud je to v autě, mělo by to nabíjet"). Rule: cable in the car and
+    no current flowing is a fault to fix. It writes `dp_124` = `OpenCharging` (if not
+    already) and then **`dp_119` = 0**, in that order, because that is the sequence that
+    worked. It **never** touches `dp_114`, the current.
+    - **This erases a duration limit set on the charger itself**, by design — the limit is
+      what strands the charge. A timer belongs in the car's app, which is where the owner
+      keeps the schedule.
+    - Bounded, because `finish` cannot distinguish "car full" from "charger latched off":
+      it waits 120 s for the state to settle, then at most **3 attempts 300 s apart**, then
+      hands off until the connector is pulled. An attempt that finds **nothing to write**
+      (already `OpenCharging`, already no limit) gives up at once, so **a full car costs
+      zero writes**. The count clears after 120 s of real charging, and `no_connet` resets
+      everything — it is the one state that means a human was at the car.
+    - Every attempt is in the journal with the state and the alarm word. Two failure modes
+      are known: the latched duration (fixable, above) and alarm 512 (not fixable remotely,
+      needed the connector pulled). The rest will be learned from that log.
+    - `--no-resume` makes it record-only; `--dry-run` writes neither InfluxDB nor the
+      charger. All the state is in RAM and per plug-in, so a restart re-arms rather than
+      giving up — the safe direction to forget in.
 - `crond/cron` — host crontab (invertor roll-ups, log truncation, 6-h service restarts).
   Note: paths there reference `/home/pi/...` (Pi4-era) — verify per host.
 

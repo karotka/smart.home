@@ -82,16 +82,48 @@ doubt. A restart mid-charge loses the accumulator and therefore that one
 summary point; it does not lose the session, because every sample was
 already written as it happened.
 
-## This only reads
+## Resuming a stuck charge
 
-No DPS is ever written here, so the poller cannot start, stop or re-rate a
-charge. The control DPS are known, though, and are recorded raw like the
-rest: `dp_124` is the start/stop command (`OpenCharging` / `CloseCharging` /
-`WaitOperation`), `dp_119` the charge duration in hours and `dp_114` the
-current setpoint. ⚠ `dp_119` **latches**: once its hour is spent the charger
-sits in `finish` and ignores `OpenCharging` until the duration is cleared —
-see CLAUDE.md for the restart recipe. That is a write to an EV charger with
-a car on the cable and belongs in a deliberate act, not in a poll loop.
+**If the connector is in the car, the car should be charging.** Scheduling is
+not this program's business — it is set in the car's own app — so any state
+where the cable is plugged in and no current flows is treated as something to
+fix, and the poller writes to the charger to fix it.
+
+It does that because the charger latches. Measured 2026-12-05: with
+`dp_119` (`SetDefineTime`) at 1 hour, the charge stopped at exactly
+`01:00:00`, went to `finish`, and then **would not restart** — a plain
+`dp_124` = `OpenCharging` changed nothing. Only clearing the duration
+started it, within 3 s. So the recovery is, in this order:
+
+    dp_124 = OpenCharging     (if it is not already)
+    dp_119 = 0                (no duration limit)
+
+⚠ **This erases a duration limit set on the charger itself.** That is the
+point — the limit is what strands the charge — but if a timer is ever wanted
+it has to live in the car's app, not in `dp_119`, or this will wipe it.
+
+### Why it is bounded, and tries rather than insists
+
+`finish` means "not charging". It does **not** distinguish "the car is full"
+from "the charger latched off", and nothing else in the DPS does either. So
+this cannot be a loop that keeps trying: it waits RESUME_AFTER_IDLE_S to be
+sure the state is settled, then makes at most RESUME_MAX_TRIES attempts
+RESUME_COOLDOWN_S apart, and then stops and leaves the charger alone until
+the connector is pulled.
+
+An attempt that finds nothing to write — already `OpenCharging`, already no
+duration limit — gives up immediately instead of spending its three tries on
+the same no-op. So a car that is simply full costs **no writes at all**, and
+a state we have no recipe for is recorded once rather than retried blindly.
+
+The counter resets when charging has held for RESUME_SETTLED_S — so a later
+interruption gets fresh attempts — and everything resets on `no_connet`,
+which is the one unambiguous signal that a human was at the car.
+
+Every attempt is logged with the state and the alarm word that provoked it.
+Only one failure mode has been seen so far (the latched duration) and one
+that this cannot fix (alarm 512, which needed the connector pulled), so the
+journal is where the rest of them will be learned from.
 
 ## Why a fresh connection per poll, and not a persistent socket
 
@@ -146,6 +178,17 @@ MEASUREMENT         = "wallbox"
 SESSION_MEASUREMENT = "wallbox_session"
 REDIS_KEY           = "wallbox_state"
 
+# Auto-resume. See the docstring for why it is bounded rather than insistent.
+AUTO_RESUME         = True
+RESUME_AFTER_IDLE_S = 120     # plugged in and not charging for this long
+RESUME_COOLDOWN_S   = 300     # between attempts
+RESUME_MAX_TRIES    = 3       # per stuck episode
+RESUME_SETTLED_S    = 120     # charging this long clears the attempt count
+
+# dp_101 when nothing is plugged in. The one state that means a human was at
+# the car, so it is what resets the attempt count.
+STATE_UNPLUGGED = "no_connet"
+
 # A sample counts as charging above these. Both are well clear of sensor
 # noise on an idle charger, which reads exact zeros.
 CHARGING_MIN_W = 50.0
@@ -153,7 +196,8 @@ CHARGING_MIN_A = 0.2
 
 # DPS we ask the device to refresh before reading. Tuya returns the last
 # value it pushed, which on a quiet charger can be minutes stale.
-REFRESH_DPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 112, 114]
+REFRESH_DPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 112, 114,
+               10, 118, 119, 120, 124]
 
 # The DPS actually stored, raw as dp_<n>. Everything else the device returns
 # is read (it is free, it comes in the same answer) and dropped. See the
@@ -241,6 +285,13 @@ def _device():
 # a computed zero and the loop would read an active charge as idle, so a
 # short answer is dropped rather than half-trusted.
 REQUIRED_DPS = {"105", "109"}
+
+
+def _close(d):
+    try:
+        d.close()
+    except Exception:
+        pass
 
 
 def poll(d):
@@ -534,9 +585,105 @@ def session_point(summary):
     return {"energy_wh": float(round(summary["energy_int_kwh"] * 1000.0))}
 
 
+class Resumer:
+    """Puts a stuck charge back on, within the bounds in the docstring.
+
+    All the state is in memory and all of it is per plug-in. A restart
+    therefore forgets how many attempts have been made, which is the safe
+    direction to forget in: it re-arms rather than giving up.
+    """
+
+    def __init__(self):
+        self.tries = 0
+        self.stuck_since = None
+        self.charging_since = None
+        # None and not 0.0: with a timestamp the cooldown compares against,
+        # the first attempt would only escape the cooldown because epoch
+        # seconds happen to be a big number. A test with a clock starting at
+        # zero caught it.
+        self.last_try = None
+        self.gave_up = False
+
+    def reset(self, why):
+        if self.tries or self.stuck_since is not None or self.gave_up:
+            log.info("resume state cleared (%s)", why)
+        self.tries = 0
+        self.stuck_since = None
+        self.last_try = None
+        self.gave_up = False
+
+    def consider(self, d, now, dps, charging, dry_run):
+        state = dps.get("101")
+
+        if state == STATE_UNPLUGGED:
+            self.charging_since = None
+            self.reset("connector out")
+            return
+
+        if charging:
+            self.stuck_since = None
+            if self.charging_since is None:
+                self.charging_since = now
+            elif now - self.charging_since >= RESUME_SETTLED_S:
+                self.reset("charging settled")
+            return
+
+        # Plugged in, not charging. Wait for the state to settle before
+        # believing it — the gap between two sessions, a pilot
+        # renegotiation and a car balancing its pack all look like this for
+        # a few seconds.
+        self.charging_since = None
+        if self.stuck_since is None:
+            self.stuck_since = now
+            return
+        if now - self.stuck_since < RESUME_AFTER_IDLE_S or self.gave_up:
+            return
+        if self.tries >= RESUME_MAX_TRIES:
+            log.warning("plugged in and not charging after %d attempts "
+                        "(state %r, alarm %s) — leaving the charger alone "
+                        "until the connector is pulled",
+                        self.tries, state, dps.get("10"))
+            self.gave_up = True
+            return
+        if self.last_try is not None and now - self.last_try < RESUME_COOLDOWN_S:
+            return
+
+        self.tries += 1
+        self.last_try = now
+        log.info("resume attempt %d/%d: state %r, alarm %s, dp_119=%r, "
+                 "dp_124=%r", self.tries, RESUME_MAX_TRIES, state,
+                 dps.get("10"), dps.get("119"), dps.get("124"))
+
+        # This order is the one that worked on 2026-12-05: the start command
+        # first, then the duration, because the duration is what releases it.
+        todo = []
+        if dps.get("124") != "OpenCharging":
+            todo.append(("124", "OpenCharging"))
+        if dps.get("119") != 0:
+            todo.append(("119", 0))
+
+        if not todo:
+            log.warning("  nothing to write — already OpenCharging with no "
+                        "duration limit, so either the car is full or this "
+                        "is a state we have no recipe for. Giving up; the "
+                        "line above is the record of it.")
+            self.gave_up = True
+            return
+
+        if dry_run:
+            log.info("  dry run, would write %s", todo)
+            return
+        for dp, value in todo:
+            try:
+                d.set_value(dp, value)
+                log.info("  wrote dp_%s = %r", dp, value)
+            except Exception as e:
+                log.warning("  write dp_%s = %r failed: %s", dp, value, e)
+
+
 # ---------------------------------------------------------------- loop
 
-def _redis_state(db, charging, derived, dps, session):
+def _redis_state(db, charging, derived, dps, session, resumer=None):
     """Live state for a future UI. Written idle too, so a page can say
     'not charging' without opening a socket to the charger."""
     payload = {
@@ -554,6 +701,8 @@ def _redis_state(db, charging, derived, dps, session):
                         if session else None),
         "today_kwh":   (session.energy_wh / 1000.0) if session else None,
         "session_start": int(session.session_start) if session else None,
+        "resume_tries":  resumer.tries if resumer else 0,
+        "resume_gave_up": bool(resumer.gave_up) if resumer else False,
     }
     try:
         db.set(REDIS_KEY, pickle.dumps(payload))
@@ -566,7 +715,9 @@ def main():
     ap.add_argument("--once", action="store_true",
                     help="one poll, print it, write nothing, exit")
     ap.add_argument("--dry-run", action="store_true",
-                    help="run the loop but never write to InfluxDB")
+                    help="run the loop but never write to InfluxDB or the charger")
+    ap.add_argument("--no-resume", action="store_true",
+                    help="never write to the charger, only record")
     args = ap.parse_args()
 
     logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s",
@@ -600,6 +751,8 @@ def main():
 
     session = None
     idle_run = 0
+    resumer = Resumer() if AUTO_RESUME and not args.no_resume else None
+    log.info("auto-resume: %s", "on" if resumer else "off")
 
     while True:
         t0 = time.time()
@@ -607,19 +760,22 @@ def main():
         try:
             d = _device()
             dps = poll(d)
-            try:
-                d.close()
-            except Exception:
-                pass
             if dps is None:
                 # Already logged. A gap in the series is honest; a sample
                 # assembled from a partial answer would not be.
+                _close(d)
                 time.sleep(max(1.0, interval - (time.time() - t0)))
                 continue
 
             derived = derive(dps)
             charging = isCharging(derived)
             now = time.time()
+
+            # Before the connection is dropped, because a resume writes on
+            # it. Decided on this sample, so it never acts on a stale read.
+            if resumer is not None:
+                resumer.consider(d, now, dps, charging, args.dry_run)
+            _close(d)
 
             # The day boundary is handled before the sample is accumulated:
             # once add() has moved prev_t past midnight the interval can no
@@ -677,7 +833,7 @@ def main():
                     session = None
                     idle_run = 0
 
-            _redis_state(db, charging, derived, dps, session)
+            _redis_state(db, charging, derived, dps, session, resumer)
 
         except Exception as e:
             # A charger switched off at the breaker, or moved by DHCP, must
