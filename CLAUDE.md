@@ -210,11 +210,24 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   - **`dp_113` = `DeviceMaxSetA` picks which current setpoint is live.** On this `Max16A`
     unit that is `dp_114` (`Set16A`); `dp_115`/`116`/`117` are `Set32A`/`Set40A`/`Set50A`
     and are inert here, which is why they sit at the same value and do not matter.
-  - **`dp_120` and `dp_112` do not reset when a charge is restarted on the same plug-in.**
-    After the restart above the clock resumed at `01:00:02` and the energy counter stayed at
-    16 (1.6 kWh) rather than going to 0. They reset per *plug-in*, not per charge, so the
-    poller's own session boundaries and the charger's counters do not line up one to one —
-    use `dp_112_last - dp_112_first` and never `dp_112_last` alone.
+  - **`dp_120` and `dp_112` reset on unplug, not per charge** — both halves measured
+    2026-12-05: restarting a charge on the same plug-in resumed the clock at `01:00:02` and
+    left the counter at 16, while pulling the connector took `dp_112` from 20 straight to 0
+    and the clock back to `00:00:00`. So the poller's session boundaries and the charger's
+    counters do not line up one to one — use `dp_112_last - dp_112_first` and never
+    `dp_112_last` alone.
+  - ⚠ **Alarm 512 after four minutes at the full 16 A, cause still open.** 2026-12-05
+    23:28: a charge had run 3.8 min dead steady at 14.6 A / 3.37 kW when a write of
+    `dp_114` 16 → 10 was followed within 3 s by `dp_101` = `error`, `dp_10` = **512** and
+    zero current, latched until the connector was pulled. 512 is "plug over temperature" in
+    the *other* Feyree profile's bitfield, and that profile numbers its DPS completely
+    differently, so the meaning is unverified here. **The owner checked the plug by hand and
+    it was not hot**, which argues against a real thermal trip. Against the write being to
+    blame: 8→10, 10→13 and 13→16 were all written mid-charge minutes earlier and all took
+    effect cleanly, as did 10→8 afterwards. What was unique was a 6 A step *down* straight
+    off four minutes at the maximum. Not settled — if it recurs, that combination is the
+    thing to reproduce. Meanwhile `dp_110` (16 °C, flat) is no help: whatever 512 watches,
+    it is not that sensor.
   - The charger **accepts only one local connection at a time** (evcc's docs, and consistent
     with what we see). A connection per poll with nothing held open is what keeps the
     poller out of the way of anything else that wants to talk to it.
