@@ -65,6 +65,17 @@ doubt. A restart mid-charge loses the accumulator and therefore that one
 summary point; it does not lose the session, because every sample was
 already written as it happened.
 
+## This only reads
+
+No DPS is ever written here, so the poller cannot start, stop or re-rate a
+charge. The control DPS are known, though, and are recorded raw like the
+rest: `dp_124` is the start/stop command (`OpenCharging` / `CloseCharging` /
+`WaitOperation`), `dp_119` the charge duration in hours and `dp_114` the
+current setpoint. ⚠ `dp_119` **latches**: once its hour is spent the charger
+sits in `finish` and ignores `OpenCharging` until the duration is cleared —
+see CLAUDE.md for the restart recipe. That is a write to an EV charger with
+a car on the cable and belongs in a deliberate act, not in a poll loop.
+
 ## Why a fresh connection per poll, and not a persistent socket
 
 Measured on this charger, 2026-12-05. On a newly opened connection

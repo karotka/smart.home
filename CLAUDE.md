@@ -188,12 +188,36 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
     vs 1.596 kWh at the 1.60 kWh mark). The 4 % gap was briefly misread as a 0.96 power
     factor; it is quantisation. **Derived `power_w` is therefore summed from U×I per
     phase**, and `dp_109` is kept only as a raw field.
-  - **`dp_120` is the session clock and `dp_122` the charge timer — and the timer is what
-    ends a charge.** The first real session (2026-12-05) stopped with `dp_120` at exactly
-    `01:00:00`, `dp_122` = `T:01H` and `dp_101` = `finish`: the charger's own one-hour timer
-    ended it, not the car. `T:01h` is also visible on the owner's photo of the display.
-    One observation, but an unambiguous one — check `dp_120`/`dp_122` before reading a
-    `finish` as "the car is full". `dp_121` is the other timer string.
+  - ⚠ **`dp_119` = `SetDefineTime`, the charge duration in hours, is what ends a charge —
+    and it latches.** The first real session (2026-12-05) stopped with `dp_120` at exactly
+    `01:00:00`, `dp_122` = `T:01H`, `dp_119` = 1 and `dp_101` = `finish`: the charger's own
+    one-hour limit ended it, not the car. Then it **would not start again** — neither
+    re-sending the start command nor anything else, because the hour was already used up.
+    **Restart recipe, verified 2026-12-05 23:20 over local Tuya:** `dp_124` =
+    `OpenCharging`, then **`dp_119` = 0** (= no limit). The first write alone changed
+    nothing; the second one started the charge within 3 s (`dp_101` → `charing`,
+    `dp_122` → `T:00H`, 7.2 A). So before reading a `finish` as "the car is full", check
+    `dp_119`/`dp_120`.
+  - **The control DPS (from the HA community's 3-phase dump, confirmed on this unit):**
+    `dp_124` = **`ChargingOperation`**, enum `WaitOperation` / `OpenCharging` /
+    `CloseCharging` — this is the **start/stop command**, which is why it never tracked the
+    state. `dp_118` = `SetDelayTime` (h), `dp_119` = `SetDefineTime` (h). `dp_121`/`dp_122`
+    are the **display mirrors** of those two (`T:00H`) and are **read-only** — a write to
+    `dp_122` was silently ignored (the reply echoed an unrelated DPS and the value did not
+    move), while `dp_119` took effect at once. `dp_123` = **RFID** (bool) — accepted a write
+    and did nothing to the charge, so it is not a start switch. `dp_10` is an **alarm
+    bitfield, 0 = Ready** — not a switch either.
+  - **`dp_113` = `DeviceMaxSetA` picks which current setpoint is live.** On this `Max16A`
+    unit that is `dp_114` (`Set16A`); `dp_115`/`116`/`117` are `Set32A`/`Set40A`/`Set50A`
+    and are inert here, which is why they sit at the same value and do not matter.
+  - **`dp_120` and `dp_112` do not reset when a charge is restarted on the same plug-in.**
+    After the restart above the clock resumed at `01:00:02` and the energy counter stayed at
+    16 (1.6 kWh) rather than going to 0. They reset per *plug-in*, not per charge, so the
+    poller's own session boundaries and the charger's counters do not line up one to one —
+    use `dp_112_last - dp_112_first` and never `dp_112_last` alone.
+  - The charger **accepts only one local connection at a time** (evcc's docs, and consistent
+    with what we see). A connection per poll with nothing held open is what keeps the
+    poller out of the way of anything else that wants to talk to it.
   - **`dp_101` is the live state; `dp_124` is not.** Observed vocabulary so far:
     `no_connet` (nothing plugged), `charing` (sic — the firmware misspells it), `finish`.
     `dp_124` stayed `WaitOperation` throughout an hour of charging.
@@ -201,13 +225,18 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
     the two corrections above possible from stored data instead of a re-test, and it stays.
   - ⚠ **A value read once is not a setting to rely on.** `dp_114`/`115`/`116`/`117`/`125` all
     read **16** on 2026-12-04 and all read **8** on 2026-12-05, with nothing written to the
-    charger in between. The setpoint moves without us.
+    charger in between. The setpoint moves without us. (That they move *together* fits them
+    being the per-capability setpoints above, but it does not explain the change itself.)
   - Every numeric field goes to InfluxDB as **float, booleans included**. Influx pins a
     field's type on first write and rejects later points that disagree; an undocumented DPS
     that one day reports 0.5 where it reported 0 would silently drop the series.
   - The poller **never writes a DPS**, so it cannot start, stop or re-rate a charge in
-    progress. The charging current *is* settable (`dp_114`, 6–16 A while `dp_113` =
-    `Max16A`), but that is a write to an EV charger and needs the owner's say-so.
+    progress. Writes are possible and now mapped — start/stop via `dp_124`, duration via
+    `dp_119`, current via `dp_114` (6–16 A while `dp_113` = `Max16A`) — but each one is a
+    write to an EV charger with a car on the cable and needs the owner's say-so. The one
+    time it was done (2026-12-05, to restart a charge the hour limit had latched off) it was
+    done one DPS at a time with a read-back after each, with `/tmp/wbtest/wb_set.py` on
+    .224, not from the service.
 - `crond/cron` — host crontab (invertor roll-ups, log truncation, 6-h service restarts).
   Note: paths there reference `/home/pi/...` (Pi4-era) — verify per host.
 
