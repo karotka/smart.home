@@ -278,10 +278,15 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
       keeps the schedule.
     - Bounded, because `finish` cannot distinguish "car full" from "charger latched off":
       it waits 120 s for the state to settle, then at most **3 attempts 300 s apart**, then
-      hands off until the connector is pulled. An attempt that finds **nothing to write**
-      (already `OpenCharging`, already no limit) gives up at once, so **a full car costs
-      zero writes**. The count clears after 120 s of real charging, and `no_connet` resets
-      everything — it is the one state that means a human was at the car.
+      hands off until the connector is pulled. The count clears after 120 s of real
+      charging, and `no_connet` resets everything — it is the one state that means a human
+      was at the car.
+    - ⚠ **There is no DPS for "the car reported done".** The only discriminator is whether
+      the charger is *already set to charge*: `dp_124` = `OpenCharging`, `dp_119` = 0 and
+      no current means the car is the one refusing. That is checked before the cooldown and
+      without spending a try, so **a full car costs at most one write per plug-in** — the
+      charger resets `dp_124` to `WaitOperation` when a charge ends, so there is exactly
+      one thing left to try before the answer is in.
     - Every attempt is in the journal with the state and the alarm word. Two failure modes
       are known: the latched duration (fixable, above) and alarm 512 (not fixable remotely,
       needed the connector pulled). The rest will be learned from that log.

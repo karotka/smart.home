@@ -111,10 +111,24 @@ sure the state is settled, then makes at most RESUME_MAX_TRIES attempts
 RESUME_COOLDOWN_S apart, and then stops and leaves the charger alone until
 the connector is pulled.
 
-An attempt that finds nothing to write — already `OpenCharging`, already no
-duration limit — gives up immediately instead of spending its three tries on
-the same no-op. So a car that is simply full costs **no writes at all**, and
-a state we have no recipe for is recorded once rather than retried blindly.
+### How a car that is simply full is told apart
+
+There is **no DPS for "the car reported done"**. `finish` is the vendor's
+"charged" state, but this unit also uses it for a charge the timer cut off,
+so the state alone decides nothing. The only discriminator available is
+**whether the charger is already set to charge**: if `dp_124` is
+`OpenCharging` and `dp_119` is 0 and no current flows, the one refusing is
+the car.
+
+That check is made before anything is spent on it — before the cooldown and
+without using up a try — so the conclusion is reached on the next poll
+rather than five minutes later.
+
+A full car therefore costs **at most one write**: the charger puts `dp_124`
+back to `WaitOperation` when a charge ends (measured 2026-12-05: `finish`
+together with `WaitOperation`), so there is one thing left to try, the write
+lands, the car still does not draw, and that answers the question. Not zero,
+but one per plug-in rather than one every 30 s.
 
 The counter resets when charging has held for RESUME_SETTLED_S — so a later
 interruption gets fresh attempts — and everything resets on `no_connet`,
@@ -638,6 +652,32 @@ class Resumer:
             return
         if now - self.stuck_since < RESUME_AFTER_IDLE_S or self.gave_up:
             return
+
+        # What is there to do, before anything is spent finding out. This
+        # order is the one that worked on 2026-12-05: the start command
+        # first, then the duration, because the duration is what releases it.
+        todo = []
+        if dps.get("124") != "OpenCharging":
+            todo.append(("124", "OpenCharging"))
+        if dps.get("119") != 0:
+            todo.append(("119", 0))
+
+        # Nothing to do means the charger is already set to charge and the
+        # car still is not drawing. **That is the closest thing to the car
+        # reporting "done" that these DPS offer** — there is no dedicated
+        # flag for it, and `finish` is the state for both a full car and a
+        # charge the timer cut off. So this is where it stops, immediately
+        # rather than after the cooldown, and without spending a try: the
+        # question has already been answered by the charger's own settings.
+        if not todo:
+            log.info("plugged in, not charging, and the charger is already "
+                     "set to charge (state %r, alarm %s) — reading that as "
+                     "the car being done, or a fault we have no recipe for. "
+                     "Leaving it alone until the connector is pulled.",
+                     state, dps.get("10"))
+            self.gave_up = True
+            return
+
         if self.tries >= RESUME_MAX_TRIES:
             log.warning("plugged in and not charging after %d attempts "
                         "(state %r, alarm %s) — leaving the charger alone "
@@ -653,22 +693,6 @@ class Resumer:
         log.info("resume attempt %d/%d: state %r, alarm %s, dp_119=%r, "
                  "dp_124=%r", self.tries, RESUME_MAX_TRIES, state,
                  dps.get("10"), dps.get("119"), dps.get("124"))
-
-        # This order is the one that worked on 2026-12-05: the start command
-        # first, then the duration, because the duration is what releases it.
-        todo = []
-        if dps.get("124") != "OpenCharging":
-            todo.append(("124", "OpenCharging"))
-        if dps.get("119") != 0:
-            todo.append(("119", 0))
-
-        if not todo:
-            log.warning("  nothing to write — already OpenCharging with no "
-                        "duration limit, so either the car is full or this "
-                        "is a state we have no recipe for. Giving up; the "
-                        "line above is the record of it.")
-            self.gave_up = True
-            return
 
         if dry_run:
             log.info("  dry run, would write %s", todo)
