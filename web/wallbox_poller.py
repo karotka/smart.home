@@ -120,7 +120,6 @@ DERIVED = {
     "105": ("current_l1_a",      0.1),
     "106": ("current_l2_a",      0.1),
     "107": ("current_l3_a",      0.1),
-    "109": ("power_w",           100.0),
     "110": ("temperature_c",     0.1),
     "112": ("energy_dp_kwh",     0.1),
     "114": ("set_current_a",     1.0),
@@ -219,16 +218,33 @@ def derive(dps):
                 if k in out]
     out["current_total_a"] = sum(currents) if currents else 0.0
 
-    # Fall back to V*I when the charger does not report total power, so the
-    # charging decision and the integral never depend on one DPS existing.
-    if "power_w" not in out:
-        p = 0.0
-        for ph in ("l1", "l2", "l3"):
-            u, i = out.get("voltage_%s_v" % ph), out.get("current_%s_a" % ph)
-            if u and i:
-                p += u * i
-        out["power_w"] = p
-        out["power_is_computed"] = 1.0
+    # Power is summed per phase from U*I rather than taken from dp_109.
+    #
+    # ⚠ dp_109 is not an independent measurement of real power. Measured over
+    # the first real session (361 samples, 2026-12-05): dp_109 equals
+    # floor(U*I / 100) on 96.1 % of samples and round(U*I / 100) on 23.1 %,
+    # i.e. it is the same figure truncated down to 0.1 kW. Truncation only
+    # ever loses, so an integral built on it runs systematically low.
+    #
+    # The charger's own counter settles which is right. At all 16 increments
+    # of dp_112 the U*I integral sat within 0.25 % of the expected multiple
+    # of 0.1 kWh, while the dp_109 integral drifted linearly to -4.1 %
+    # (1.534 vs 1.596 kWh at the 1.60 kWh mark). So U*I is what the charger
+    # itself counts, and an earlier reading of the 4 % gap as a 0.96 power
+    # factor was wrong — it is quantisation, not reactive power.
+    #
+    # dp_109 is still written raw as dp_109; this only decides what the
+    # derived power, and therefore the energy integral, is built from.
+    p = 0.0
+    for ph in ("l1", "l2", "l3"):
+        u, i = out.get("voltage_%s_v" % ph), out.get("current_%s_a" % ph)
+        if u and i:
+            p += u * i
+    if p == 0.0 and isinstance(dps.get("109"), (int, float)):
+        # Only if the per-phase values are missing entirely.
+        p = float(dps["109"]) * 100.0
+        out["power_from_dp109"] = 1.0
+    out["power_w"] = p
 
     return out
 

@@ -148,8 +148,9 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   counters). A session closes after 6 consecutive idle samples, so a pause mid-charge does
   not split one charge into two.
   - **Only one of the three phases is wired** (owner, 2026-12-05), so 3×16 A is 16 A for now.
-    `dp_103` reads ~80 V on the unconnected L2 — a floating ADC input, not a measurement;
-    `dp_104` reads a clean 0.
+    `dp_103` reads ~80 V on the unconnected L2 **while idle** — a floating input, not a
+    measurement. It drops to a clean 0 as soon as a session is live, so the L2 mapping is
+    sound and only the idle reading is noise.
   - ⚠ **First 3.5-protocol device in the house.** 3.3 and 3.4 both answer `Err 914`.
     `config.py` reads `ver` per snapshot row, so nothing else needed changing.
   - ⚠ **A persistent socket returns one DPS per poll, not all of them.** Measured
@@ -160,13 +161,27 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   - ⚠ **The DPS list is not a property of the firmware, it is whatever was last asked for.**
     A plain `status()` returned 21 DPS with no 112, 116 or 117 in them; naming 112 in
     `updatedps()` brought back 24, those two included.
-  - ⚠ **The divisors are provisional.** The vendor's private range 101–125 is absent from the
-    Tuya cloud schema and the community mappings disagree — per-phase current in tenths by
-    most sources, hundredths by one teardown. So **every DPS is written raw as `dp_<n>`** and
-    the derived fields (`power_w`, `voltage_l1_v`, …) sit beside them. The raw fields are the
-    record of truth; `DERIVED` in the module is a one-line fix once a real session settles it.
-    Charging detection is deliberately robust to the dispute: 8 A reads as either 8.0 or 0.8,
-    and both clear the 0.2 A threshold.
+  - **The DPS mapping, settled against the charger's own display and its counter**
+    (first real session, 2026-12-05, 361 samples, 8 A on L1 for 59.7 min):
+    `dp_102..104` phase voltage ÷10, `dp_105..107` phase current ÷10, `dp_110` temperature
+    ÷10, `dp_112` **session** energy ÷10 (0.1 kWh steps, resets per session), `dp_114`
+    charge-current setpoint, `dp_113` read-only capability (`Max16A`), `dp_120` session
+    clock. A photo of the display during the session matched sample-for-sample: 15 °C,
+    08A, L1 227.8 V / 7.3 A against `dp_110`=157, `dp_114`=8, `dp_102`=2278, `dp_105`=73.
+    **The community's "hundredths" reading of the currents does not apply to this unit.**
+  - ⚠ **`dp_109` is not an independent power measurement — it is U×I truncated to 0.1 kW.**
+    It equals `floor(U*I / 100)` on 96.1 % of samples and `round(...)` on only 23.1 %.
+    Truncation only ever loses, so an integral built on it runs systematically low: across
+    all 16 increments of `dp_112`, the U×I integral stayed within 0.25 % of the expected
+    multiple of 0.1 kWh while the `dp_109` integral drifted linearly to **−4.1 %** (1.534
+    vs 1.596 kWh at the 1.60 kWh mark). The 4 % gap was briefly misread as a 0.96 power
+    factor; it is quantisation. **Derived `power_w` is therefore summed from U×I per
+    phase**, and `dp_109` is kept only as a raw field.
+  - **`dp_101` is the live state; `dp_124` is not.** Observed vocabulary so far:
+    `no_connet` (nothing plugged), `charing` (sic — the firmware misspells it), `finish`.
+    `dp_124` stayed `WaitOperation` throughout an hour of charging.
+  - Every DPS is still written raw as `dp_<n>` beside the derived fields. That is what made
+    the two corrections above possible from stored data instead of a re-test, and it stays.
   - ⚠ **A value read once is not a setting to rely on.** `dp_114`/`115`/`116`/`117`/`125` all
     read **16** on 2026-12-04 and all read **8** on 2026-12-05, with nothing written to the
     charger in between. The setpoint moves without us.
