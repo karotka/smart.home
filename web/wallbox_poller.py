@@ -302,7 +302,7 @@ class Session:
         self.prev_p = derived.get("power_w", 0.0)
         self.last_charge_t = now
         self.energy_wh = 0.0
-        self.pause_s = 0.0
+        self.charge_s = 0.0
         self.power_max = self.prev_p
         self.power_sum = self.prev_p
         self.samples = 1
@@ -314,8 +314,8 @@ class Session:
         dt = now - self.prev_t
         if 0 < dt < 600:                       # ignore a clock jump or a long stall
             self.energy_wh += (self.prev_p + p) / 2.0 * dt / 3600.0
-            if not charging:
-                self.pause_s += dt
+            if charging:
+                self.charge_s += dt
         self.prev_t, self.prev_p = now, p
         if charging:
             self.last_charge_t = now
@@ -327,12 +327,17 @@ class Session:
     def summary(self, now):
         # Ends at the last sample that was actually drawing, not at the
         # sample that closed the session — the grace window is how the
-        # session is detected as over, not part of the charge. pause_s is
-        # the time inside the session with no current, which is what a car
-        # tapering or balancing looks like from here.
+        # session is detected as over, not part of the charge.
+        #
+        # pause_s is derived from duration rather than accumulated, so the
+        # two cannot disagree: time spent not drawing *inside* the session
+        # is what is wanted, and the closing grace window sits outside it.
+        # Accumulating it directly reported 2400 s of pause inside a 3000 s
+        # session, 1800 s of which was the grace window.
+        duration = max(1.0, self.last_charge_t - self.start)
         f = {
-            "duration_s":     max(1.0, self.last_charge_t - self.start),
-            "pause_s":        self.pause_s,
+            "duration_s":     duration,
+            "pause_s":        max(0.0, duration - self.charge_s),
             "energy_int_kwh": self.energy_wh / 1000.0,
             "power_max_w":    self.power_max,
             "power_avg_w":    self.power_sum / self.samples,
