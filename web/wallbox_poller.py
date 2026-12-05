@@ -48,6 +48,28 @@ doubt. A restart mid-charge loses the accumulator and therefore that one
 summary point; it does not lose the session, because every sample was
 already written as it happened.
 
+## Why a fresh connection per poll, and not a persistent socket
+
+Measured on this charger, 2026-12-05. On a newly opened connection
+`status()` returns all 24 DPS. On a **persistent** socket every poll after
+the first returns exactly one — whichever DPS the device happened to push
+next:
+
+    poll 0: 24 dps
+    poll 1:  1 dps -> ['105']
+    poll 2:  1 dps -> ['107']
+
+That is fine for an event listener and wrong for a sampler: a sample would
+carry whatever subset arrived, the rest would have to come from a cache,
+and a flat power reading would be indistinguishable from a stale one. With
+the socket closed between polls the device answers in full every time, in
+0.2 to 2.2 s. Six connects a minute while charging is a price worth paying
+for samples that are complete by construction.
+
+It also makes the IP refresh free: the snapshot is re-read on every poll,
+so `tuya_rediscover.py` moving the charger to a new address is picked up
+within one cycle instead of needing a restart.
+
 Self-contained on purpose, same as lights_poller.py: no `config.py` import,
 because that pulls pandas / influxdb / pythonjsonlogger and those live in
 the docker image, not on the host. Runs on the **host** — the container is
@@ -136,32 +158,53 @@ def _loadDevice():
         "(3.3 and 3.4 answer Err 914)" % DEVICE_ID)
 
 
-def _connect():
+_bound = None
+
+
+def _device():
+    """A fresh, non-persistent client. See the docstring for why it is not
+    held open. Logged only when the address or protocol actually moves, so
+    a cycle every 10 s does not fill the journal."""
+    global _bound
     dev = _loadDevice()
     d = tinytuya.Device(
         dev_id=dev["id"], address=dev["ip"], local_key=dev["key"])
     d.set_version(float(dev.get("ver", 3.5)))
     d.set_socketTimeout(TUYA_SOCK_TIMEOUT)
     d.set_socketRetryLimit(TUYA_RETRY)
-    d.set_socketPersistent(True)
-    log.info("bound to %s at %s, protocol %s",
-             dev.get("name", DEVICE_ID), dev["ip"], dev.get("ver"))
+    binding = (dev["ip"], dev.get("ver"))
+    if binding != _bound:
+        log.info("bound to %s at %s, protocol %s",
+                 dev.get("name", DEVICE_ID), dev["ip"], dev.get("ver"))
+        _bound = binding
     return d
 
 
 # ---------------------------------------------------------------- reading
 
+# A complete answer carries these. Without them `derive` would fall back to
+# a computed zero and the loop would read an active charge as idle, so a
+# short answer is dropped rather than half-trusted.
+REQUIRED_DPS = {"105", "109"}
+
+
 def poll(d):
-    """{dps str -> value} or None. Asks for a refresh first, best effort."""
+    """{dps str -> value} for one complete reading, or None."""
     try:
         d.updatedps(index=REFRESH_DPS)
     except Exception as e:
-        log.debug("updatedps failed, reading cached: %s", e)
+        log.debug("updatedps failed, reading what the device offers: %s", e)
     st = d.status()
     if not isinstance(st, dict) or "dps" not in st:
         log.warning("no dps in status: %r", st)
         return None
-    return {str(k): v for k, v in st["dps"].items()}
+    dps = {str(k): v for k, v in st["dps"].items()}
+    missing = REQUIRED_DPS - set(dps)
+    if missing:
+        log.warning("partial answer (%d dps, missing %s) — sample dropped",
+                    len(dps), ",".join(sorted(missing)))
+        return None
+    return dps
 
 
 def derive(dps):
@@ -337,7 +380,7 @@ def main():
               cp["Influx"].get("db"))
 
     if args.once:
-        d = _connect()
+        d = _device()
         dps = poll(d)
         if dps is None:
             raise SystemExit("no answer from the charger")
@@ -358,7 +401,6 @@ def main():
     log.info("wallbox_poller started: idle %ds, charging %ds, db %s",
              IDLE_INTERVAL_S, CHARGE_INTERVAL_S, influx[2])
 
-    d = None
     session = None
     idle_run = 0
 
@@ -366,11 +408,17 @@ def main():
         t0 = time.time()
         interval = CHARGE_INTERVAL_S if session else IDLE_INTERVAL_S
         try:
-            if d is None:
-                d = _connect()
+            d = _device()
             dps = poll(d)
+            try:
+                d.close()
+            except Exception:
+                pass
             if dps is None:
-                raise RuntimeError("empty status")
+                # Already logged. A gap in the series is honest; a sample
+                # assembled from a partial answer would not be.
+                time.sleep(max(1.0, interval - (time.time() - t0)))
+                continue
 
             derived = derive(dps)
             charging = isCharging(derived)
@@ -410,16 +458,10 @@ def main():
             _redis_state(db, charging, derived, dps, session)
 
         except Exception as e:
-            # A charger that is switched off at the breaker, or a DHCP move,
-            # must not kill the recorder — drop the socket and retry on the
-            # idle cadence. Never die here.
-            log.warning("cycle failed (%s), reconnecting next cycle", e)
-            try:
-                if d is not None:
-                    d.close()
-            except Exception:
-                pass
-            d = None
+            # A charger switched off at the breaker, or moved by DHCP, must
+            # not kill the recorder — the next cycle rebuilds the client from
+            # the snapshot anyway. Never die here.
+            log.warning("cycle failed (%s), retrying next cycle", e)
 
         time.sleep(max(1.0, interval - (time.time() - t0)))
 
