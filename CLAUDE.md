@@ -236,6 +236,19 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
     `dp_124` stayed `WaitOperation` throughout an hour of charging.
   - Every DPS is still written raw as `dp_<n>` beside the derived fields. That is what made
     the two corrections above possible from stored data instead of a re-test, and it stays.
+  - **The car draws ~91 % of the setpoint, and that is real, not a measurement error.**
+    Measured 2026-12-05 at four setpoints: 8 A → 7.2 A, 10 A → 9.1 A, 13 A → 11.9 A,
+    16 A → 14.6 A (0.900, 0.910, 0.915, 0.913). So 10 A gives 2.13 kW and not the 2.3 kW the
+    nameplate arithmetic suggests; **for a true 2.3 kW set 11 A**. A *constant ratio* across
+    setpoints points at the control-pilot duty cycle, not at the car hitting a ceiling — a
+    ceiling would clamp at one value instead of scaling.
+    - Cross-checked against `invertor.outputPowerActive`, which is upstream of the charger
+      and independent of its ammeter: the 10 A → 8 A step read **−458 W** on the inverter
+      against **−445 W** on the wallbox, within 3 %, and in steady state the inverter sees
+      1.5–4.6 % *more* than the wallbox reports — the right sign and size for the charger's
+      own consumption. An ammeter reading 9 % low would have shown the inverter ≥9 % *more*
+      on that step, and it did not. The wallbox is on the inverter's output, so this check
+      is repeatable; `elektromer` is no use for it (counter readings only, no live power).
   - ⚠ **A value read once is not a setting to rely on.** `dp_114`/`115`/`116`/`117`/`125` all
     read **16** on 2026-12-04 and all read **8** on 2026-12-05, with nothing written to the
     charger in between. The setpoint moves without us. (That they move *together* fits them
