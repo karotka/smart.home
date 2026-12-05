@@ -74,7 +74,10 @@ every NMC cell sitting at **3.476 V**. On a 14S NMC pack that is roughly **30 %*
 of the six coulomb counters have drifted to zero; only `battery-2` (39 %) agreed with its own
 cell voltages. `lfp-1` is the exception and for a real reason — 3.047 V/cell on LFP *is* near
 empty, so its 1 % was about right. **Judge this bank by cell voltage per chemistry, and use the
-counters only for a pack whose counter was recently anchored by a full charge.**
+counters only for a pack whose counter was recently anchored by a full charge.** Measured
+2026-12-05 over a 160.4 Ah charge, the **deltas are sound even where the zero point is not**: all
+five NMC counters moved +24 to +31 points together (1→31, 39→64, 0→24, 0→30, 1→30). So read them
+as a change meter, never as a gauge.
 
 ⚠ **"Empty" means empty *for this bank*, which is not the same as empty cells.** The 10-13
 calibration above fixes the reference: genuinely empty was `lfp-1` at 3.017 V/cell, and at that

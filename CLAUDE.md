@@ -459,6 +459,52 @@ at these real currents.
 > `PBDV51.0` → `ACK`, field 22 `50.0` → `51.0`. Back-to-utility stays 48.0 V, so the band is now
 > **48.0 - 51.0 V charged at 20 A** and the 45.5 V shutdown is untouched.
 >
+>
+> **The first night on the new band, 2026-12-04 20:55 → 12-05 06:17.** `PBDV` was parked at
+> **53.0** for this night at the owner's request (a 3D print was running and every L↔B transfer is
+> a switchover the printer might not survive), then returned to 51.0. So this is the measurement of
+> "charge hard and never hand back", which is worth having on its own.
+>
+> | | |
+> |---|---|
+> | 563 min, mode `L` / mode `B` | **563 / 0** — not one transfer all night |
+> | into the bank (six BMS, integrated) | **160.4 Ah = 8.1 kWh DC** |
+> | NMC cells | 3.48 → **3.71 V** |
+> | LFP cells | 3.05 → **3.25 V** |
+> | house load | 26.6 kWh (mean 2836 W) |
+> | grid import | ~35.4 kWh |
+>
+> Against the old 2 A regime this is a different machine: 160 Ah in a night where the trickle
+> moved essentially nothing. **The trickle's apparent 2.47 Ah/V was surface charge, not energy** —
+> under real current the bank measures **~25.7 Ah/V**, ten times as much. That is the whole
+> explanation of the 7-minute handbacks: `PBDV` was being reached by polarising the terminals, and
+> the battery handed back still empty.
+>
+> ⚠ **The arbitrage is nil — +2 Kč for the night.** 8.8 kWh AC at NT (3.55) costs 31 Kč and
+> displaces at most 33 Kč of VT (4.44). `ENERGY_CONTROL.md` predicted exactly this from the 25 %
+> spread and 20 h of NT, and it is now measured rather than argued. **Do not sell this change as
+> saving money.** What it buys is a battery that holds a real reserve, and somewhere for PV
+> surplus to go in spring. The owner's original wish was to switch grid charging *off*; this is the
+> opposite, and the justification is only that the old regime bought grid energy too — the house
+> was on the grid 83 % of the time — and stored none of it.
+>
+> ⚠ **`PBDV53` in winter means "never hand back", because of the LFP's plateau.** The climb
+> decelerated 0.48 → 0.28 → **0.22 V/h** over the night. At 3.25 V/cell the LF230 is entering its
+> flat region, where it absorbs hundreds of Ah at nearly constant voltage, so the bus stalls: 230 Ah
+> of plateau at ~18 A is 12 h or more. Linear extrapolation of the early climb rate (which is what
+> predicted "handback around 05:45") is wrong for exactly this reason. **51.0 is the working value;
+> treat anything above 52 as a hold-on-grid switch, not a charge target.**
+>
+> **A `PBDV` written below the present bus voltage takes effect within one poll.** Written 06:22
+> with the bus at 52.10 V: 06:23 charge 11.8 → 0.0 A, discharge 0.0 → 9.4 A, mode `L` → `B`. Useful
+> both ways — it is how you force a handback on demand, and it is why you do not lower `PBDV`
+> while something delicate is plugged in.
+>
+> **Still open: verify against the meter.** `gridPowerIn` is `load + battery − PV` and the
+> inverter's `batteryCurrent` understates charging (12 A reported against 17.9 A measured by the
+> six BMS packs, and the ratio is not fixed — it was 3.3× at the 2 A setting, 1.48× at 20 A). From
+> 2026-12-04 that error is ten times larger than before, so the panel's grid import is suspect
+> until a few days of `elektromer` readings can be compared against it.
 > ⚠ **`PBCV` must not go below 48.0 V, and the reason is the LFP, not the inverter.** The bus is
 > shared by five 14S NMC packs and one 16S LFP, so one bus voltage is two different cell voltages:
 > 48.0 V is **3.00 V/cell** on the LFP — exactly its floor — and only 3.43 V/cell on the NMC. 47 V
