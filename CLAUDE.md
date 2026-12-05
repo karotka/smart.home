@@ -138,6 +138,44 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   an unconfirmed command against the cover: **DP 1 reads back the direction it is travelling
   the moment it accepts one**, and only reads `stop` when the travel ends, so a second later
   it still says what it was told.
+- `web/wallbox_poller.py` (`wallbox_poller.service`, on **the host**, not in the container) —
+  **EV-charger recorder. Writes to InfluxDB only while the car is drawing current.** Feyree
+  11 kW 3-phase, cloud name "Wall box", `bf1c0e7339ecc87ceb6grd`, 192.168.1.154, category
+  `qccdz`, productKey `ebdm8ax35pgodi2s`. Idle: poll every 30 s, nothing to InfluxDB, live
+  state in Redis `wallbox_state`. Charging: poll every 10 s, one point per sample into
+  measurement **`wallbox`** (db `invertor`), plus one **`wallbox_session`** summary point per
+  completed session (`duration_s`, `pause_s`, `energy_int_kwh`, `power_max_w`, candidate
+  counters). A session closes after 6 consecutive idle samples, so a pause mid-charge does
+  not split one charge into two.
+  - **Only one of the three phases is wired** (owner, 2026-12-05), so 3×16 A is 16 A for now.
+    `dp_103` reads ~80 V on the unconnected L2 — a floating ADC input, not a measurement;
+    `dp_104` reads a clean 0.
+  - ⚠ **First 3.5-protocol device in the house.** 3.3 and 3.4 both answer `Err 914`.
+    `config.py` reads `ver` per snapshot row, so nothing else needed changing.
+  - ⚠ **A persistent socket returns one DPS per poll, not all of them.** Measured
+    2026-12-05: a fresh connection answers with all 24, and every later poll on that same
+    socket returns whichever single DPS the device pushed next (`['105']`, then `['107']`,
+    then `['102']`). Fine for an event listener, wrong for a sampler — a flat reading would
+    be indistinguishable from a stale one. Hence a connection per sample, 0.2–2.2 s each.
+  - ⚠ **The DPS list is not a property of the firmware, it is whatever was last asked for.**
+    A plain `status()` returned 21 DPS with no 112, 116 or 117 in them; naming 112 in
+    `updatedps()` brought back 24, those two included.
+  - ⚠ **The divisors are provisional.** The vendor's private range 101–125 is absent from the
+    Tuya cloud schema and the community mappings disagree — per-phase current in tenths by
+    most sources, hundredths by one teardown. So **every DPS is written raw as `dp_<n>`** and
+    the derived fields (`power_w`, `voltage_l1_v`, …) sit beside them. The raw fields are the
+    record of truth; `DERIVED` in the module is a one-line fix once a real session settles it.
+    Charging detection is deliberately robust to the dispute: 8 A reads as either 8.0 or 0.8,
+    and both clear the 0.2 A threshold.
+  - ⚠ **A value read once is not a setting to rely on.** `dp_114`/`115`/`116`/`117`/`125` all
+    read **16** on 2026-12-04 and all read **8** on 2026-12-05, with nothing written to the
+    charger in between. The setpoint moves without us.
+  - Every numeric field goes to InfluxDB as **float, booleans included**. Influx pins a
+    field's type on first write and rejects later points that disagree; an undocumented DPS
+    that one day reports 0.5 where it reported 0 would silently drop the series.
+  - The poller **never writes a DPS**, so it cannot start, stop or re-rate a charge in
+    progress. The charging current *is* settable (`dp_114`, 6–16 A while `dp_113` =
+    `Max16A`), but that is a write to an EV charger and needs the owner's say-so.
 - `crond/cron` — host crontab (invertor roll-ups, log truncation, 6-h service restarts).
   Note: paths there reference `/home/pi/...` (Pi4-era) — verify per host.
 

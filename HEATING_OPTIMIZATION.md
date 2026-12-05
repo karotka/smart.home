@@ -323,16 +323,27 @@ rekonstrukci z teploty obýváku.
    Oboje platilo jen pod domněnkou, že je to odometr, a ta je vyvrácená (viz
    kapitola 1). Zapisovat ho má smysl proto, aby se z denního tvaru poznalo,
    co ten registr vlastně je; teprve pak se dá rozhodnout, k čemu je.
-3. **Měřič elektromobilu** (majitel ho pořizuje, 1. 12. 2026). Až bude,
-   zavést ho stejnou cestou jako čerpadlo, ať „ostatní" v denní bilanci
-   konečně něco znamená. Podle nabíjecího výkonu:
-   - **do 3,7 kW ze zásuvky** → Tuya měřicí zásuvka, úplně stejný vzor jako
-     „TČ switch": DPS 19 = okamžitý výkon (0,1 W), 18 = proud, 20 = napětí,
-     17 = kumulativní kWh. Zapadne do stávajícího pipeline beze změny.
-   - **7,4 nebo 11 kW z wallboxu** → Tuya zásuvka nestačí (16 A). Použít
-     DIN elektroměr na RS485 a **recyklovat řetězec z `gridmeter/`** — ESP32
-     + MAX485, 9600 8E1. `gridmeter/probe.py` prohledává adresy, takže
-     druhý elektroměr na téže lince najde sám; stačí jiná Modbus adresa.
+3. **Měřič elektromobilu — hotovo 5. 12. 2026, a ani jedna z obou dřív
+   navržených cest se nepoužila.** Tady stálo, že podle výkonu bude potřeba
+   buď Tuya měřicí zásuvka (do 3,7 kW), nebo DIN elektroměr na RS485 s
+   recyklovaným řetězcem z `gridmeter/` (7,4 a 11 kW, protože na zásuvku je
+   to moc). **Neplatí ani jedno: wallbox se měří sám.** Feyree 11 kW,
+   lokální Tuya protokol 3.5, a v privátním rozsahu DPS nese napětí a proud
+   po fázích, okamžitý výkon i energii — viz `CLAUDE.md`, sekce collector
+   daemons.
+   Zapisuje `web/wallbox_poller.py` (`wallbox_poller.service` na hostu), do
+   InfluxDB **jen když auto skutečně bere proud**: měření `wallbox` po
+   vzorcích a `wallbox_session` jeden bod na nabití. Denní podíl auta je pak
+   `SELECT sum(energy_int_kwh) FROM wallbox_session`, takže „ostatní" v denní
+   bilanci konečně něco znamená.
+   - ⚠ **Dělitele v `DERIVED` jsou provizorní** — privátní rozsah 101–125
+     není v cloud schématu a zdroje se neshodují (proudy po desetinách vs po
+     stotinách). Proto se zapisuje i každé DPS surově jako `dp_<n>`; pravda
+     je tam, derivované hodnoty jsou jednořádková oprava. **První skutečné
+     nabití to rozhodne** — do té doby na těch číslech nestavět fakturu.
+   - Řetězec z `gridmeter/` zůstává záložní cestou, kdyby se DPS ukázaly jako
+     nepoužitelné. Při 3×16 A je nezávislý elektroměr i tak legitimní
+     kontrola, ale pořizovat ho dopředu už důvod není.
 
 **Jak ověřit.** Po týdnu musí `fire_active` sedět na večerní špičku
 20:00–00:00 a ráno být nula. U auta musí součet jeho měřiče a TČ sedět
