@@ -300,28 +300,39 @@ class Session:
         self.start = now
         self.prev_t = now
         self.prev_p = derived.get("power_w", 0.0)
+        self.last_charge_t = now
         self.energy_wh = 0.0
+        self.pause_s = 0.0
         self.power_max = self.prev_p
         self.power_sum = self.prev_p
         self.samples = 1
         self.dp_first = dict(dps)
         self.dp_last = dict(dps)
 
-    def add(self, now, derived, dps):
+    def add(self, now, derived, dps, charging):
         p = derived.get("power_w", 0.0)
         dt = now - self.prev_t
         if 0 < dt < 600:                       # ignore a clock jump or a long stall
             self.energy_wh += (self.prev_p + p) / 2.0 * dt / 3600.0
+            if not charging:
+                self.pause_s += dt
         self.prev_t, self.prev_p = now, p
+        if charging:
+            self.last_charge_t = now
         self.power_max = max(self.power_max, p)
         self.power_sum += p
         self.samples += 1
         self.dp_last = dict(dps)
 
     def summary(self, now):
-        dur = max(1.0, self.prev_t - self.start)
+        # Ends at the last sample that was actually drawing, not at the
+        # sample that closed the session — the grace window is how the
+        # session is detected as over, not part of the charge. pause_s is
+        # the time inside the session with no current, which is what a car
+        # tapering or balancing looks like from here.
         f = {
-            "duration_s":     dur,
+            "duration_s":     max(1.0, self.last_charge_t - self.start),
+            "pause_s":        self.pause_s,
             "energy_int_kwh": self.energy_wh / 1000.0,
             "power_max_w":    self.power_max,
             "power_avg_w":    self.power_sum / self.samples,
@@ -432,7 +443,7 @@ def main():
                              derived.get("power_w", 0), derived.get("set_current_a"),
                              dps.get("101"))
                 else:
-                    session.add(now, derived, dps)
+                    session.add(now, derived, dps, True)
                 if not args.dry_run:
                     write(influx, line_protocol(
                         MEASUREMENT, sample_fields(dps, derived, True)))
@@ -444,7 +455,7 @@ def main():
                 if not args.dry_run:
                     write(influx, line_protocol(
                         MEASUREMENT, sample_fields(dps, derived, False)))
-                session.add(now, derived, dps)
+                session.add(now, derived, dps, False)
                 if idle_run >= IDLE_SAMPLES_TO_CLOSE:
                     s = session.summary(now)
                     log.info("session ended: %.2f kWh over %.0f min, peak %.0f W",
