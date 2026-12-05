@@ -1,0 +1,16 @@
+[Unit]
+Description=Wallbox session recorder — Feyree EV charger → InfluxDB (writes only while charging)
+After=network-online.target redis-server.service influxdb.service
+
+[Service]
+Type=simple
+User=karotka
+WorkingDirectory=/home/karotka/git/smart.home/web
+ExecStart=/usr/bin/python3 /home/karotka/git/smart.home/web/wallbox_poller.py
+Restart=always
+RestartSec=30
+# Polls the charger over local Tuya only — it never writes a DPS, so it
+# cannot start, stop or re-rate a charge in progress.
+
+[Install]
+WantedBy=multi-user.target

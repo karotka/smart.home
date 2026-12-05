@@ -1,0 +1,419 @@
+"""Wallbox session recorder — Feyree EV charger -> InfluxDB.
+
+Watches the wallbox continuously but writes **only while the car is
+actually drawing current**. Idle minutes cost one local Tuya poll and one
+Redis key; they produce no InfluxDB points at all. That is deliberate:
+the charger sits unplugged most of the day and a flat series of zeroes
+would bury the few hours that carry information.
+
+Two cadences, one loop:
+
+    idle      poll every IDLE_INTERVAL_S, write nothing to InfluxDB
+    charging  poll every CHARGE_INTERVAL_S, write every sample
+
+A session closes after IDLE_SAMPLES_TO_CLOSE consecutive idle samples, so
+a momentary zero mid-charge (the car pausing to balance, a pilot
+renegotiation) does not split one session into two.
+
+## Why every DPS is recorded raw
+
+The vendor's private DPS range 101-125 is not in the Tuya cloud schema and
+the community mappings disagree about the divisors — most sources read the
+per-phase currents as tenths, one teardown as hundredths. Worse, the local
+dump taken with no car attached is missing the DP the sources call session
+energy, which means it very likely only appears once a session exists.
+
+So this does not poll a fixed list and does not trust a mapping. It writes
+whatever `status()` returns, field `dp_<n>` per DPS, and additionally the
+derived values from DERIVED below. If a divisor turns out wrong, or a new
+DPS shows up mid-session, the raw fields are still the record of truth and
+the derived ones are a one-line fix — no data is lost either way.
+
+⚠ **DERIVED is provisional until a real charging session confirms it.**
+Do not build a billing figure on it before then; build it on `dp_*`.
+
+## What the session summary is and is not
+
+`wallbox_session` gets one point per completed session as a convenience for
+"how much went into the car today":
+
+    SELECT sum(energy_int_kwh) FROM wallbox_session WHERE time > now() - 30d
+
+It is not the authority. The per-sample `wallbox` series is, and the same
+answer comes out of it with `integral(power_w)` if the summary is ever in
+doubt. A restart mid-charge loses the accumulator and therefore that one
+summary point; it does not lose the session, because every sample was
+already written as it happened.
+
+Self-contained on purpose, same as lights_poller.py: no `config.py` import,
+because that pulls pandas / influxdb / pythonjsonlogger and those live in
+the docker image, not on the host. Runs on the **host** — the container is
+bridge-networked and the device list comes from the gitignored snapshot.
+"""
+import argparse
+import configparser
+import json
+import logging
+import os
+import pickle
+import time
+import urllib.parse
+import urllib.request
+
+import redis
+import tinytuya
+
+
+DEVICE_ID = "bf1c0e7339ecc87ceb6grd"      # cloud name "Wall box", category qccdz
+
+IDLE_INTERVAL_S        = 30
+CHARGE_INTERVAL_S      = 10
+IDLE_SAMPLES_TO_CLOSE  = 6                # ~1 min of zeroes ends a session
+TUYA_SOCK_TIMEOUT      = 5
+TUYA_RETRY             = 2
+
+MEASUREMENT         = "wallbox"
+SESSION_MEASUREMENT = "wallbox_session"
+REDIS_KEY           = "wallbox_state"
+
+# A sample counts as charging above these. Both are well clear of sensor
+# noise on an idle charger, which reads exact zeros.
+CHARGING_MIN_W = 50.0
+CHARGING_MIN_A = 0.2
+
+# DPS we ask the device to refresh before reading. Tuya returns the last
+# value it pushed, which on a quiet charger can be minutes stale.
+REFRESH_DPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 112, 114]
+
+# dp -> (field name, multiplier). Multiplier, not divisor, so the mapping
+# reads the way the unit conversion does: dp_109 * 100 = watts.
+#  ⚠ provisional — see the module docstring.
+DERIVED = {
+    "102": ("voltage_l1_v",      0.1),
+    "103": ("voltage_l2_v",      0.1),
+    "104": ("voltage_l3_v",      0.1),
+    "105": ("current_l1_a",      0.1),
+    "106": ("current_l2_a",      0.1),
+    "107": ("current_l3_a",      0.1),
+    "109": ("power_w",           100.0),
+    "110": ("temperature_c",     0.1),
+    "112": ("energy_dp_kwh",     0.1),
+    "114": ("set_current_a",     1.0),
+}
+
+HERE          = os.path.dirname(os.path.abspath(__file__))
+CONFIG_INI    = os.path.join(HERE, "conf", "config.ini")
+SNAPSHOT_JSON = os.path.join(HERE, "conf", "snapshot.json")
+
+log = logging.getLogger("wallbox_poller")
+
+
+# ---------------------------------------------------------------- config
+
+def _loadIni():
+    cp = configparser.ConfigParser()
+    cp.read(CONFIG_INI)
+    return cp
+
+
+def _loadDevice():
+    """The wallbox row from snapshot.json.
+
+    Re-read on every connect so tuya_rediscover.py's IP and key refresh
+    propagates without restarting this service — the charger has no
+    static-IP option in the app either.
+    """
+    with open(SNAPSHOT_JSON) as f:
+        snap = json.load(f)
+    for d in snap.get("devices", []):
+        if d.get("id") == DEVICE_ID:
+            return d
+    raise RuntimeError(
+        "wallbox %s missing from snapshot.json — add it with ver 3.5 "
+        "(3.3 and 3.4 answer Err 914)" % DEVICE_ID)
+
+
+def _connect():
+    dev = _loadDevice()
+    d = tinytuya.Device(
+        dev_id=dev["id"], address=dev["ip"], local_key=dev["key"])
+    d.set_version(float(dev.get("ver", 3.5)))
+    d.set_socketTimeout(TUYA_SOCK_TIMEOUT)
+    d.set_socketRetryLimit(TUYA_RETRY)
+    d.set_socketPersistent(True)
+    log.info("bound to %s at %s, protocol %s",
+             dev.get("name", DEVICE_ID), dev["ip"], dev.get("ver"))
+    return d
+
+
+# ---------------------------------------------------------------- reading
+
+def poll(d):
+    """{dps str -> value} or None. Asks for a refresh first, best effort."""
+    try:
+        d.updatedps(index=REFRESH_DPS)
+    except Exception as e:
+        log.debug("updatedps failed, reading cached: %s", e)
+    st = d.status()
+    if not isinstance(st, dict) or "dps" not in st:
+        log.warning("no dps in status: %r", st)
+        return None
+    return {str(k): v for k, v in st["dps"].items()}
+
+
+def derive(dps):
+    """Derived fields plus the two numbers the loop decides on."""
+    out = {}
+    for dp, (name, mult) in DERIVED.items():
+        v = dps.get(dp)
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            out[name] = float(v) * mult
+
+    currents = [out[k] for k in ("current_l1_a", "current_l2_a", "current_l3_a")
+                if k in out]
+    out["current_total_a"] = sum(currents) if currents else 0.0
+
+    # Fall back to V*I when the charger does not report total power, so the
+    # charging decision and the integral never depend on one DPS existing.
+    if "power_w" not in out:
+        p = 0.0
+        for ph in ("l1", "l2", "l3"):
+            u, i = out.get("voltage_%s_v" % ph), out.get("current_%s_a" % ph)
+            if u and i:
+                p += u * i
+        out["power_w"] = p
+        out["power_is_computed"] = 1.0
+
+    return out
+
+
+def isCharging(derived):
+    return (derived.get("power_w", 0.0) >= CHARGING_MIN_W
+            or derived.get("current_total_a", 0.0) >= CHARGING_MIN_A)
+
+
+# ---------------------------------------------------------------- writing
+
+def _field(k, v):
+    if isinstance(v, str):
+        return '%s="%s"' % (k, v.replace("\\", "\\\\").replace('"', '\\"'))
+    if isinstance(v, bool):
+        return "%s=%s" % (k, float(v))
+    return "%s=%s" % (k, float(v))
+
+
+def line_protocol(measurement, fields):
+    """One point. Every numeric field is a float, including booleans.
+
+    InfluxDB pins a field's type on first write and rejects a later point
+    that disagrees. The charger's DPS are undocumented, so committing to
+    int for any of them risks a silently dropped series the day the
+    firmware sends 0.5 — float costs nothing and cannot conflict.
+    """
+    return measurement + " " + ",".join(
+        _field(k, v) for k, v in sorted(fields.items()) if v is not None)
+
+
+def write(influx, line):
+    host, port, db_name = influx
+    url = "http://%s:%s/write?%s" % (
+        host, port, urllib.parse.urlencode({"db": db_name}))
+    req = urllib.request.Request(url, data=line.encode("utf-8"), method="POST")
+    with urllib.request.urlopen(req, timeout=10) as r:
+        if r.status not in (200, 204):
+            raise RuntimeError("influx returned %s" % r.status)
+
+
+def sample_fields(dps, derived):
+    fields = dict(derived)
+    for dp, v in dps.items():
+        if isinstance(v, (str, int, float, bool)):
+            fields["dp_" + dp] = v
+    fields["charging"] = 1.0
+    return fields
+
+
+# ---------------------------------------------------------------- session
+
+class Session:
+    """Accumulator for one charging session.
+
+    Integrates power over real elapsed time rather than assuming the poll
+    interval held — a missed poll or a retry makes the nominal interval a
+    lie, and this figure is the cross-check the DPS energy counter is
+    measured against.
+    """
+
+    def __init__(self, now, derived, dps):
+        self.start = now
+        self.prev_t = now
+        self.prev_p = derived.get("power_w", 0.0)
+        self.energy_wh = 0.0
+        self.power_max = self.prev_p
+        self.power_sum = self.prev_p
+        self.samples = 1
+        self.dp_first = dict(dps)
+        self.dp_last = dict(dps)
+
+    def add(self, now, derived, dps):
+        p = derived.get("power_w", 0.0)
+        dt = now - self.prev_t
+        if 0 < dt < 600:                       # ignore a clock jump or a long stall
+            self.energy_wh += (self.prev_p + p) / 2.0 * dt / 3600.0
+        self.prev_t, self.prev_p = now, p
+        self.power_max = max(self.power_max, p)
+        self.power_sum += p
+        self.samples += 1
+        self.dp_last = dict(dps)
+
+    def summary(self, now):
+        dur = max(1.0, self.prev_t - self.start)
+        f = {
+            "duration_s":     dur,
+            "energy_int_kwh": self.energy_wh / 1000.0,
+            "power_max_w":    self.power_max,
+            "power_avg_w":    self.power_sum / self.samples,
+            "samples":        float(self.samples),
+        }
+        # Candidate counters: whichever DPS turns out to be the energy
+        # register, its first and last value are here next to the
+        # integral, which is how the mapping gets settled from one
+        # session instead of from a forum post.
+        for dp in ("112", "118", "119", "115", "125"):
+            a, b = self.dp_first.get(dp), self.dp_last.get(dp)
+            if isinstance(a, (int, float)) and not isinstance(a, bool):
+                f["dp_%s_first" % dp] = float(a)
+            if isinstance(b, (int, float)) and not isinstance(b, bool):
+                f["dp_%s_last" % dp] = float(b)
+        for dp in ("101", "124"):
+            if isinstance(self.dp_last.get(dp), str):
+                f["dp_%s_last" % dp] = self.dp_last[dp]
+        return f
+
+
+# ---------------------------------------------------------------- loop
+
+def _redis_state(db, charging, derived, dps, session):
+    """Live state for a future UI. Written idle too, so a page can say
+    'not charging' without opening a socket to the charger."""
+    payload = {
+        "ts":        int(time.time()),
+        "charging":  bool(charging),
+        "power_w":   derived.get("power_w"),
+        "current_a": derived.get("current_total_a"),
+        "set_a":     derived.get("set_current_a"),
+        "status":    dps.get("101"),
+        "max_a":     dps.get("113"),
+        "session_kwh": (session.energy_wh / 1000.0) if session else None,
+    }
+    try:
+        db.set(REDIS_KEY, pickle.dumps(payload))
+    except Exception as e:
+        log.warning("redis write failed: %s", e)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--once", action="store_true",
+                    help="one poll, print it, write nothing, exit")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="run the loop but never write to InfluxDB")
+    args = ap.parse_args()
+
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(message)s",
+                        level=logging.DEBUG if args.once else logging.INFO)
+
+    cp = _loadIni()
+    influx = (cp["Influx"].get("host"), cp["Influx"].get("port"),
+              cp["Influx"].get("db"))
+
+    if args.once:
+        d = _connect()
+        dps = poll(d)
+        if dps is None:
+            raise SystemExit("no answer from the charger")
+        derived = derive(dps)
+        print("\n-- raw dps --")
+        for k in sorted(dps, key=lambda x: int(x)):
+            print("  %-5s %r" % (k, dps[k]))
+        print("\n-- derived (provisional divisors) --")
+        for k in sorted(derived):
+            print("  %-18s %s" % (k, derived[k]))
+        print("\ncharging: %s" % isCharging(derived))
+        print("\n-- line it would write --\n%s"
+              % line_protocol(MEASUREMENT, sample_fields(dps, derived)))
+        return
+
+    db = redis.Redis(cp["Db"]["host"], int(cp["Db"]["port"]))
+    log.info("wallbox_poller started: idle %ds, charging %ds, db %s",
+             IDLE_INTERVAL_S, CHARGE_INTERVAL_S, influx[2])
+
+    d = None
+    session = None
+    idle_run = 0
+
+    while True:
+        t0 = time.time()
+        interval = CHARGE_INTERVAL_S if session else IDLE_INTERVAL_S
+        try:
+            if d is None:
+                d = _connect()
+            dps = poll(d)
+            if dps is None:
+                raise RuntimeError("empty status")
+
+            derived = derive(dps)
+            charging = isCharging(derived)
+            now = time.time()
+
+            if charging:
+                idle_run = 0
+                if session is None:
+                    session = Session(now, derived, dps)
+                    log.info("session started: %.0f W, %s A set, status %r",
+                             derived.get("power_w", 0), derived.get("set_current_a"),
+                             dps.get("101"))
+                else:
+                    session.add(now, derived, dps)
+                if not args.dry_run:
+                    write(influx, line_protocol(
+                        MEASUREMENT, sample_fields(dps, derived)))
+            elif session is not None:
+                idle_run += 1
+                # Keep recording through the grace window: a pause inside a
+                # session is data, and dropping it would leave a hole that
+                # looks like a missed poll.
+                if not args.dry_run:
+                    f = sample_fields(dps, derived)
+                    f["charging"] = 0.0
+                    write(influx, line_protocol(MEASUREMENT, f))
+                session.add(now, derived, dps)
+                if idle_run >= IDLE_SAMPLES_TO_CLOSE:
+                    s = session.summary(now)
+                    log.info("session ended: %.2f kWh over %.0f min, peak %.0f W",
+                             s["energy_int_kwh"], s["duration_s"] / 60.0,
+                             s["power_max_w"])
+                    if not args.dry_run:
+                        write(influx, line_protocol(SESSION_MEASUREMENT, s))
+                    session = None
+                    idle_run = 0
+
+            _redis_state(db, charging, derived, dps, session)
+
+        except Exception as e:
+            # A charger that is switched off at the breaker, or a DHCP move,
+            # must not kill the recorder — drop the socket and retry on the
+            # idle cadence. Never die here.
+            log.warning("cycle failed (%s), reconnecting next cycle", e)
+            try:
+                if d is not None:
+                    d.close()
+            except Exception:
+                pass
+            d = None
+
+        time.sleep(max(1.0, interval - (time.time() - t0)))
+
+
+if __name__ == "__main__":
+    main()
