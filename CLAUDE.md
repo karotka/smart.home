@@ -143,10 +143,20 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   11 kW 3-phase, cloud name "Wall box", `bf1c0e7339ecc87ceb6grd`, 192.168.1.154, category
   `qccdz`, productKey `ebdm8ax35pgodi2s`. Idle: poll every 30 s, nothing to InfluxDB, live
   state in Redis `wallbox_state`. Charging: poll every 10 s, one point per sample into
-  measurement **`wallbox`** (db `invertor`), plus one **`wallbox_session`** summary point per
-  session **per calendar day** (`duration_s`, `pause_s`, `energy_int_kwh`, `power_max_w`,
-  candidate counters). A session closes after 6 consecutive idle samples, so a pause
-  mid-charge does not split one charge into two.
+  measurement **`wallbox`** (db `invertor`), plus one **`wallbox_session`** point per session
+  **per calendar day** holding **`energy_int_kwh` and nothing else** — the day is the point's
+  own timestamp. A session closes after 6 consecutive idle samples, so a pause mid-charge
+  does not split one charge into two.
+  - **Duration, peak, average, sample count and the `dp_112` counter go to the journal, not
+    to InfluxDB**, because every one of them is recoverable from the `wallbox` series and
+    that is the authority anyway. The one place they get read is when something looks wrong,
+    and that is the journal.
+  - **The sample point stores 19 fields, not every DPS.** `SAMPLE_DPS` in the poller is the
+    list; `power_w`, `current_total_a` and `charging` are the derived ones. **Raw is kept and
+    the derived duplicates are not** — `voltage_l1_v` was exactly `dp_102 * 0.1`, so a chart
+    multiplies by 0.1 rather than the series storing the same number twice. Left out as
+    constant on this unit: `dp_113`, `dp_115`/`116`/`117`, `dp_121`/`dp_122`, `dp_123`,
+    `dp_125`. Adding one back later just starts recording it; old points stay as they are.
   - **A charge over midnight is two `wallbox_session` points, one per day** — so a per-day
     display never has to apportion a session belonging to both days. The split is exact:
     power is interpolated to the local midnight and integrated up to it, so the segments sum
@@ -272,6 +282,14 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   `home/temp/sensor/+`, `home/bms/<battery-N>/snapshot`.
 - **InfluxDB** (`.224:8086`): db **`invertor`** (live + `invertor_daily`/`invertor_monthly` +
   `bms_battery-N`), db **`hp`** (heat pump). Mostly influxdb v1 client.
+  - ⚠ **Nothing is ever deleted.** `invertor` has the single `autogen` policy with
+    `duration = 0s`, there are no continuous queries, and no cron job drops or deletes
+    anything. Measured 2026-12-05: **970 MB** on disk, 3 019 345 points in `invertor` alone
+    against 488 in `wallbox` — the size is the inverter's history, not the newer collectors.
+    `influx_backup.sh` (every 4 h, `influxd backup -portable`, no `-database`) keeps 3
+    snapshots of all of it in `/srv/frigate/influxbackup`. If a cap is ever wanted, a
+    separate retention policy per measurement is the way, **not** a duration on `autogen` —
+    that would delete the inverter history.
 - **Redis** (`.224:6379`): live state — `light_state_<id>`, `heatpump_status*`, heating
   targets `heating_<roomId>`, `__heatingCounter`, etc.
 

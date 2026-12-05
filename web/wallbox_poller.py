@@ -26,11 +26,23 @@ And the device does not volunteer its full set: a plain `status()` returned
 back 24, the other two included. So the DPS list is not a fixed property of
 the firmware to be written down once — it is whatever was last asked for.
 
-So this does not poll a fixed list and does not trust a mapping. It writes
-whatever `status()` returns, field `dp_<n>` per DPS, and additionally the
-derived values from DERIVED below. If a divisor turns out wrong, or a new
-DPS shows up mid-session, the raw fields are still the record of truth and
-the derived ones are a one-line fix — no data is lost either way.
+So this does not poll a fixed list and does not trust a mapping. What it
+*stores* is a deliberate subset, SAMPLE_DPS below: the raw `dp_<n>` of every
+DPS that carries information on this unit, plus the three derived fields
+worth querying directly (`power_w`, `current_total_a`, `charging`).
+
+Raw is kept and the derived duplicates are not. `voltage_l1_v` is exactly
+`dp_102 * 0.1` and storing both doubles the cost of the same number, so a
+chart multiplies by 0.1 instead. The raw side is the one kept because it is
+the record of truth: a wrong divisor is then a one-line fix on stored data
+rather than a re-test.
+
+Left out on purpose, after a first real session showed them constant:
+`dp_113` (`Max16A`, a capability), `dp_115`/`116`/`117` (`Set32A`/`40A`/
+`50A`, inert while `dp_113` is `Max16A`), `dp_121`/`dp_122` (read-only
+display mirrors of `dp_118`/`dp_119`), `dp_123` (RFID), `dp_125`. If one of
+them ever matters, add it here — a field added later simply starts being
+recorded, and the old points stay as they are.
 
 The divisors are settled, not guessed: the charger's own display read
 15 °C / 08 A / 227.8 V / 7.3 A against dp_110=157, dp_114=8, dp_102=2278,
@@ -39,25 +51,29 @@ does not describe this unit.
 
 ## What the session summary is and is not
 
-`wallbox_session` gets one point per session **per calendar day**, as a
-convenience for "how much went into the car today":
+`wallbox_session` holds **one number per session per calendar day**: the
+energy. Nothing else — the day is the point's own timestamp:
 
     SELECT sum(energy_int_kwh) FROM wallbox_session WHERE time > now() - 30d
     SELECT sum(energy_int_kwh) FROM wallbox_session
       WHERE time > now() - 30d GROUP BY time(1d) tz('Europe/Prague')
 
+Duration, peak, average, sample count and the DPS counters are computed and
+go to the **journal** when a session closes, because that is where they are
+read — when something looks wrong. They are not stored, because every one of
+them is recoverable from the `wallbox` series, which is the authority anyway.
+
 A charge that runs over midnight is therefore **two points**, not one, so
 that a per-day display does not have to decide how to apportion a session
 that belongs to both days. The split is exact: power is interpolated to the
 boundary and integrated up to it, so the segments sum to the whole session
-and no watt-hour is counted twice or lost. Each point carries
-`session_start_s` (the same value in every segment of one charge, so the
-whole session can be put back together), `segment` (0, 1, ...) and `partial`
-(1.0 = cut at midnight and continuing, 0.0 = the session really ended here).
+and no watt-hour is counted twice or lost.
 
 The segment point is timestamped one second before midnight, i.e. inside the
 day it describes, so `GROUP BY time(1d)` puts it on the right day. The final
-point carries the time the session closed.
+point carries the time the session closed. Which of the two a point is, and
+which session it belonged to, is in the journal and not in the series — a
+per-day total does not need it.
 
 It is not the authority. The per-sample `wallbox` series is, and the same
 answer comes out of it with `integral(power_w)` if the summary is ever in
@@ -137,6 +153,17 @@ CHARGING_MIN_A = 0.2
 # DPS we ask the device to refresh before reading. Tuya returns the last
 # value it pushed, which on a quiet charger can be minutes stale.
 REFRESH_DPS = [101, 102, 103, 104, 105, 106, 107, 109, 110, 112, 114]
+
+# The DPS actually stored, raw as dp_<n>. Everything else the device returns
+# is read (it is free, it comes in the same answer) and dropped. See the
+# docstring for what is left out and why.
+SAMPLE_DPS = ("10", "101", "102", "103", "104", "105", "106", "107", "109",
+              "110", "112", "114", "118", "119", "120", "124")
+
+# The derived fields worth storing next to the raw DPS. The rest of DERIVED
+# is a unit conversion of a single raw DPS and would store the same number
+# twice.
+SAMPLE_DERIVED = ("power_w", "current_total_a")
 
 # dp -> (field name, multiplier). Multiplier, not divisor, so the mapping
 # reads the way the unit conversion does: dp_109 * 100 = watts.
@@ -277,6 +304,16 @@ def derive(dps):
     return out
 
 
+def counter(dps):
+    """The charger's own energy counter (dp_112, 0.1 kWh steps), or None.
+
+    It resets when the connector is pulled and not when a charge restarts,
+    so it is only ever useful as a difference.
+    """
+    v = dps.get("112")
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
 def isCharging(derived):
     return (derived.get("power_w", 0.0) >= CHARGING_MIN_W
             or derived.get("current_total_a", 0.0) >= CHARGING_MIN_A)
@@ -339,14 +376,20 @@ def write(influx, line):
 
 
 def sample_fields(dps, derived, charging):
-    """One sample as InfluxDB fields: the derived values, every DPS raw,
-    and the flag that says which side of the threshold this sample fell
-    on. `charging` is a parameter and not a constant because samples
-    inside the grace window are written with it clear — a pause mid-
-    session is data, and a flag the caller has to remember to patch is a
-    flag that will eventually be wrong."""
-    fields = dict(derived)
-    for dp, v in dps.items():
+    """One sample as InfluxDB fields: SAMPLE_DPS raw, SAMPLE_DERIVED, and
+    the flag that says which side of the threshold this sample fell on.
+
+    `charging` is a parameter and not a constant because samples inside the
+    grace window are written with it clear — a pause mid-session is data,
+    and a flag the caller has to remember to patch is a flag that will
+    eventually be wrong.
+    """
+    fields = {}
+    for name in SAMPLE_DERIVED:
+        if name in derived:
+            fields[name] = derived[name]
+    for dp in SAMPLE_DPS:
+        v = dps.get(dp)
         if isinstance(v, (str, int, float, bool)):
             fields["dp_" + dp] = v
     fields["charging"] = 1.0 if charging else 0.0
@@ -373,9 +416,9 @@ class Session:
         self.session_start = now
         self.segment = 0
         self.total_energy_wh = 0.0
-        self._openSegment(now, derived.get("power_w", 0.0), dps)
+        self._openSegment(now, derived.get("power_w", 0.0), counter(dps))
 
-    def _openSegment(self, now, power_w, dps):
+    def _openSegment(self, now, power_w, dp112):
         self.start = now
         self.prev_t = now
         self.prev_p = power_w
@@ -385,8 +428,11 @@ class Session:
         self.power_max = power_w
         self.power_sum = power_w
         self.samples = 1
-        self.dp_first = dict(dps)
-        self.dp_last = dict(dps)
+        # Only the charger's own energy counter is tracked, and only to put
+        # it in the journal next to our integral. The rest of the DPS used
+        # to be carried here for a summary that no longer stores them.
+        self.dp112_first = dp112
+        self.dp112_last = dp112
 
     def add(self, now, derived, dps, charging):
         p = derived.get("power_w", 0.0)
@@ -401,7 +447,9 @@ class Session:
         self.power_max = max(self.power_max, p)
         self.power_sum += p
         self.samples += 1
-        self.dp_last = dict(dps)
+        c = counter(dps)
+        if c is not None:
+            self.dp112_last = c
 
     def splitAt(self, mid, p_mid, charging):
         """Close this segment at `mid` and open the next one there.
@@ -431,7 +479,7 @@ class Session:
         s = self.summary(mid, partial=True)
         self.total_energy_wh += self.energy_wh
         self.segment += 1
-        self._openSegment(mid, p_mid, self.dp_last)
+        self._openSegment(mid, p_mid, self.dp112_last)
         return s
 
     def summary(self, now, partial=False):
@@ -445,39 +493,31 @@ class Session:
         # Accumulating it directly reported 2400 s of pause inside a 3000 s
         # session, 1800 s of which was the grace window.
         duration = max(1.0, self.last_charge_t - self.start)
-        f = {
+        return {
             "duration_s":     duration,
             "pause_s":        max(0.0, duration - self.charge_s),
             "energy_int_kwh": self.energy_wh / 1000.0,
             "power_max_w":    self.power_max,
             "power_avg_w":    self.power_sum / self.samples,
-            "samples":        float(self.samples),
-            # Segment identity. session_start_s is the same in every segment
-            # of one charge, so "that one overnight session" is a WHERE
-            # clause and not a guess from adjacent timestamps.
-            "session_start_s": float(int(self.session_start)),
-            "segment":         float(self.segment),
-            "partial":         1.0 if partial else 0.0,
+            "samples":        self.samples,
+            "segment":        self.segment,
+            "partial":        partial,
+            "dp_112_first":   self.dp112_first,
+            "dp_112_last":    self.dp112_last,
         }
-        # dp_112 is the session energy counter in 0.1 kWh steps; it resets
-        # per session, not per day, so on a second segment dp_112_first is
-        # whatever it read at midnight and the day's charger-counted energy
-        # is dp_112_last - dp_112_first in both segments alike.
-        #
-        # The others are candidate counters kept alongside: whichever DPS
-        # turns out to mean what, its first and last value sit next to the
-        # integral, which is how a mapping gets settled from one session
-        # instead of from a forum post.
-        for dp in ("112", "115", "116", "117", "118", "119", "125"):
-            a, b = self.dp_first.get(dp), self.dp_last.get(dp)
-            if isinstance(a, (int, float)) and not isinstance(a, bool):
-                f["dp_%s_first" % dp] = float(a)
-            if isinstance(b, (int, float)) and not isinstance(b, bool):
-                f["dp_%s_last" % dp] = float(b)
-        for dp in ("101", "124"):
-            if isinstance(self.dp_last.get(dp), str):
-                f["dp_%s_last" % dp] = self.dp_last[dp]
-        return f
+
+def session_point(summary):
+    """What is stored from a closed segment: the energy, and nothing else.
+
+    The day it belongs to is the point's own timestamp. Everything else in
+    the summary is recoverable from the `wallbox` series, so storing it a
+    second time only costs disk — it goes to the journal instead.
+
+    Derived from the summary rather than read off the accumulator, because
+    the accumulator is reset the moment a segment closes and reading it a
+    line too late would silently store an energy one interval short.
+    """
+    return {"energy_int_kwh": summary["energy_int_kwh"]}
 
 
 # ---------------------------------------------------------------- loop
@@ -578,13 +618,14 @@ def main():
                     p_mid = (session.prev_p + (p - session.prev_p)
                              * (mid - session.prev_t) / span) if span > 0 else p
                     seg = session.splitAt(mid, p_mid, charging)
-                    log.info("midnight: segment %.0f closed at %.3f kWh over "
-                             "%.0f min, charge continues",
+                    log.info("midnight: segment %d closed at %.3f kWh over "
+                             "%.0f min, charge continues (%s)",
                              seg["segment"], seg["energy_int_kwh"],
-                             seg["duration_s"] / 60.0)
+                             seg["duration_s"] / 60.0, seg)
                     if not args.dry_run:
                         write(influx, line_protocol(
-                            SESSION_MEASUREMENT, seg, ts=mid - 1.0))
+                            SESSION_MEASUREMENT, session_point(seg),
+                            ts=mid - 1.0))
 
             if charging:
                 idle_run = 0
@@ -610,12 +651,15 @@ def main():
                 if idle_run >= IDLE_SAMPLES_TO_CLOSE:
                     s = session.summary(now)
                     total = (session.total_energy_wh + session.energy_wh) / 1000.0
+                    # The detail goes here and not into InfluxDB: this is
+                    # where it is read, which is when something looks wrong.
                     log.info("session ended: %.2f kWh over %.0f min, peak "
-                             "%.0f W (segment %.0f, whole charge %.2f kWh)",
+                             "%.0f W, whole charge %.2f kWh (%s)",
                              s["energy_int_kwh"], s["duration_s"] / 60.0,
-                             s["power_max_w"], s["segment"], total)
+                             s["power_max_w"], total, s)
                     if not args.dry_run:
-                        write(influx, line_protocol(SESSION_MEASUREMENT, s))
+                        write(influx, line_protocol(
+                            SESSION_MEASUREMENT, session_point(s)))
                     session = None
                     idle_run = 0
 
