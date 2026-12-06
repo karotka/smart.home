@@ -244,7 +244,9 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
     with what we see). A connection per poll with nothing held open is what keeps the
     poller out of the way of anything else that wants to talk to it.
   - **`dp_101` is the live state; `dp_124` is not.** Observed vocabulary so far:
-    `no_connet` (nothing plugged), `charing` (sic — the firmware misspells it), `finish`.
+    `no_connet` (nothing plugged), `connect` (plugged in, not charging — seen 2026-12-06
+    with the car full and the resumer correctly given up), `charing` (sic — the firmware
+    misspells it), `finish`, `error`.
     `dp_124` stayed `WaitOperation` throughout an hour of charging.
   - Every DPS is still written raw as `dp_<n>` beside the derived fields. That is what made
     the two corrections above possible from stored data instead of a re-test, and it stays.
