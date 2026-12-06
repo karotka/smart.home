@@ -159,15 +159,17 @@
   .sc-seg{ width:100%; display:flex; align-items:flex-end; justify-content:center; min-height:0; }
   .sc-seg.pv{ background:var(--pv); }
   .sc-seg.grid{ background:var(--accent-dim); border-radius:2px 2px 0 0; }
-  /* Days mode: one slot per day holding two bars on one scale -- the input
-     stack (síť + FVE) and, beside it, what went into the car. The car is not
-     a third segment of the stack: it is energy that went out, already counted
-     inside the inputs, so stacking it would make the bar's total meaningless.
-     See web/energy_daily.py. */
-  .sc-slot{ flex:1 1 0; min-width:0; height:100%; display:flex; align-items:flex-end; gap:2px; }
-  .sc-slot .sc-bar.stack{ flex:2 1 0; }
-  .sc-slot .sc-bar.car{ flex:1 1 0; background:var(--car); }
-  .sc-slot .sc-bar.car .sv{ color:#15102e; text-shadow:none; }
+  /* Days mode: what the car took, drawn INSIDE the day's bar as a narrower
+     column off the baseline, not as a segment of the stack. The stack is
+     energy that came in; the car is energy that went out, already counted
+     inside it -- a third segment would make the bar's total mean nothing,
+     while a column within the bar reads as the share it is. Same scale as
+     the bar it sits in. See web/energy_daily.py. */
+  .sc-car{ position:absolute; left:28%; right:28%; bottom:0; min-height:2px;
+    background:var(--car); border-radius:2px 2px 0 0; pointer-events:none;
+    box-shadow:0 0 0 1px rgba(14,21,36,.55);
+    display:flex; align-items:flex-end; justify-content:center; }
+  .sc-car .sv{ color:#15102e; text-shadow:none; }
   /* A month whose figure was divided out of a longer reading is hatched, so
      an allocation never passes for something read off the meter. */
   .sc-seg.grid.roz{ background-image:repeating-linear-gradient(135deg,
@@ -1101,10 +1103,9 @@ function drawSolChart(){
   if (t) t.textContent = (solChartMode === "months" ? "Výroba · měsíce" : "Výroba · 14 dní") + " · max " + f1(max) + " kWh";
 }
 
-/* Days: per day, the stack of what came in (FVE + síť) and, beside it on the
-   same scale, what the car took. The car bar's slot is kept even on a day the
-   car did not charge -- the bars then stay on the same rhythm from day to day,
-   and an empty right half is itself the answer to "did it charge?". */
+/* Days: per day, the stack of what came in (síť + FVE), with what the car took
+   drawn as a narrower column inside the same bar, off the same baseline and on
+   the same scale. A day the car did not charge simply has no violet in it. */
 function drawDayStack(el, axis, keyD){
   var rows = energyDays.days.slice(-ED_BARS);
   var max = 1;
@@ -1132,13 +1133,17 @@ function drawDayStack(el, axis, keyD){
     if (pv > 0)
       seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0">'
            + (pct(pv) >= 16 ? '<span class="sv">' + f1(pv) + '</span>' : '') + '</div>';
-    bars += '<div class="sc-slot" title="' + tip + '">'
-          + '<div class="sc-bar stack' + (i === rows.length - 1 ? " last" : "")
-          + '" style="height:' + Math.max(3, pct(tot)).toFixed(1) + '%">' + seg + '</div>'
-          + '<div class="sc-bar car" style="height:'
-          + (car > 0 ? Math.max(3, pct(car)).toFixed(1) : "0") + '%">'
-          + (car > 0 && pct(car) >= 16 ? '<span class="sv">' + f1(car) + '</span>' : '')
-          + '</div></div>';
+    // The overlay's height is a share of the BAR, not of the plot -- the bar
+    // is already tot/max tall, so car/tot of it lands the top of the column
+    // exactly where car/max falls on the chart's scale.
+    var carH = (tot > 0) ? Math.min(100, car / tot * 100) : 100;
+    var carOv = (car > 0)
+      ? '<div class="sc-car" style="height:' + carH.toFixed(1) + '%">'
+        + (pct(car) >= 16 ? '<span class="sv">' + f1(car) + '</span>' : '') + '</div>'
+      : "";
+    bars += '<div class="sc-bar stack' + (i === rows.length - 1 ? " last" : "")
+          + '" style="height:' + Math.max(3, pct(tot)).toFixed(1) + '%" title="'
+          + tip + '">' + seg + carOv + '</div>';
     // Day number, and the whole date wherever the month turns over -- a bare
     // "1" between a 30 and a 2 reads as a gap in the series.
     var turn = (d.getDate() === 1 || i === 0);
@@ -1154,7 +1159,7 @@ function drawDayStack(el, axis, keyD){
       '<span><i class="k-pv"></i>z FVE <b>' + Math.round(tPv) + ' kWh</b></span>'
     + '<span><i class="k-grid"></i>ze sítě <b>' + Math.round(tGrid)
     + ' kWh</b> — z bilance měniče, ne z fakturačního měřidla</span>'
-    + '<span><i class="k-car"></i>do auta <b>' + f1(tCar) + ' kWh</b></span>';
+    + '<span><i class="k-car"></i>z toho do auta <b>' + f1(tCar) + ' kWh</b></span>';
   var t = gEl("scTitle");
   if (t) t.textContent = "Elektřina · " + rows.length + " dní";
 }
