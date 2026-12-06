@@ -165,11 +165,13 @@
      inside it -- a third segment would make the bar's total mean nothing,
      while a column within the bar reads as the share it is. Same scale as
      the bar it sits in. See web/energy_daily.py. */
-  .sc-car{ position:absolute; left:28%; right:28%; bottom:0; min-height:2px;
+  .sc-car{ position:absolute; right:0; width:26%; bottom:0; min-height:2px;
     background:var(--car); border-radius:2px 2px 0 0; pointer-events:none;
     box-shadow:0 0 0 1px rgba(14,21,36,.55);
     display:flex; align-items:flex-end; justify-content:center; }
-  .sc-car .sv{ color:#15102e; text-shadow:none; }
+  /* Right-aligned and narrow on purpose: centred, it sat exactly on top of
+     the segment figures, which are centred too, and hid them. */
+  .sc-car .sv{ color:#15102e; text-shadow:none; font-size:10px; margin-bottom:4px; }
   /* A month whose figure was divided out of a longer reading is hatched, so
      an allocation never passes for something read off the meter. */
   .sc-seg.grid.roz{ background-image:repeating-linear-gradient(135deg,
