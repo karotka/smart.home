@@ -1272,6 +1272,23 @@ def invertor_load(**kwargs):
                     + bat["power_w"]
                     - float(data1.get("solarPowerTotal", 0))), 0)
 
+    # What the car is drawing right now, for the house-load gauge's second
+    # arc. Written by wallbox_poller._redis_state every 10 s while charging
+    # and every 30 s idle, so anything older than two minutes means that
+    # recorder is down -- and then the honest answer is None, not the last
+    # watts it happened to see. The panel draws None and 0 the same way.
+    data1["carPower"] = None
+    data1["carTodayKwh"] = None
+    try:
+        raw = db.get("wallbox_state")
+        if raw:
+            wb = pickle.loads(raw)
+            if time.time() - float(wb.get("ts") or 0) < 120:
+                data1["carPower"] = wb.get("power_w") if wb.get("charging") else 0.0
+                data1["carTodayKwh"] = wb.get("today_kwh")
+    except Exception as e:
+        log.warning("wallbox_state read failed: %s", e)
+
     return {
         "data" : data1
     }

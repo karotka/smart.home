@@ -246,6 +246,12 @@
   .g-num2{ display:flex; flex-direction:column; align-items:center; line-height:1; }
   .g-num2 .gv-top{ font-size:clamp(14px,2vh,16px); color:var(--ink-dim); font-weight:700; margin-bottom:5px; }
   .g-val.load{ stroke:var(--accent); }
+  /* The car rides on the same arc as the house load, half as thick, so it
+     reads as the share of that load it is -- same scale, same geometry, just
+     drawn over it. Hidden entirely when the car is not charging. */
+  .g-val.car{ stroke:var(--car); stroke-width:4; }
+  .g-lbl .carlbl{ color:var(--car-ink); font-weight:700; text-transform:none;
+    letter-spacing:0; }
   .g-val.soc{ stroke:var(--good); }
   .g-val.chg{ stroke:var(--good); }
   .g-val.dis{ stroke:var(--warm); }
@@ -654,10 +660,11 @@
                 <svg viewBox="0 0 120 66" preserveAspectRatio="xMidYMid meet">
                   <path class="g-track" d="M10 60 A50 50 0 0 1 110 60" pathLength="100"/>
                   <path class="g-val load" id="gLoad" d="M10 60 A50 50 0 0 1 110 60" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/>
+                  <path class="g-val car" id="gCar" d="M10 60 A50 50 0 0 1 110 60" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" opacity="0"/>
                 </svg>
                 <div class="g-num"><span class="n num" id="loadKw">—</span><span class="un">kW</span></div>
               </div>
-              <div class="g-lbl">Spotřeba domu</div>
+              <div class="g-lbl">Spotřeba domu <span class="carlbl" id="carLbl"></span></div>
             </div>
           </div>
           <div class="bfoot">
@@ -970,6 +977,17 @@ function renderEnergy(d){
   var house = (d.outputPowerActive||0)/1000;
   gEl("loadKw").textContent = f2(house);
   setArc("gLoad", house / BAT_MAX_KW * 100);
+
+  // The car's share of that load, as a thinner arc over the same one. It
+  // comes from the wallbox poller's Redis state (methods.invertor_load),
+  // which is null when that recorder has not written for two minutes — a
+  // gauge that keeps showing the last watts of a dead poller is worse than
+  // one that shows nothing. Null and zero therefore look the same here on
+  // purpose: no arc, no label.
+  var car = (d.carPower || 0) / 1000;
+  setArc("gCar", car / BAT_MAX_KW * 100);
+  gEl("gCar").setAttribute("opacity", car > 0.05 ? "1" : "0");
+  gEl("carLbl").textContent = car > 0.05 ? "· auto " + f2(car) + " kW" : "";
 
   // Capacity gauge
   var soc = d.batterySoc;
