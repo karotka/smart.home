@@ -437,12 +437,19 @@ Two differences from Měsíce, both deliberate:
   `z bilance měniče, ne z fakturačního měřidla`; the number is 14–26 % low and
   only its day-to-day shape is worth much. The owner explicitly did not want
   the hatching/red carried over: "to je zbytečné".
-- **The car is a bar beside the stack, not a third segment of it.** `pv + grid`
-  is energy *in*; the car is energy *out*, already inside `house`, already
-  inside the inputs. Stacking it would make the bar's total mean nothing. One
-  slot per day (`.sc-slot`) holds the input stack (flex 2) and the car bar
-  (flex 1) on one scale, so "the car took half of what came in" reads off the
-  heights. `house` stays in the tooltip.
+- **The car is drawn inside the day's bar, and is still not a segment of the
+  stack.** `pv + grid` is energy *in*; the car is energy *out*, already inside
+  `house`, already inside the inputs — a third segment would make the bar's
+  total mean nothing. It is a narrower column (`.sc-car`, inset 28 % each side)
+  rising from the same baseline inside the bar. A bar *beside* the stack was
+  the first attempt and the owner rejected it the same day: it broke the
+  chart's rhythm. `house` stays in the tooltip.
+
+  ⚠ The overlay's height is a share of **the bar**, not of the plot. The bar is
+  already `tot/max` tall, so `car/tot` of it puts the top of the column exactly
+  where `car/max` falls on the chart's scale (6 December: 52.3 % × 41.4 % =
+  21.6 % = 17.6/81.3). A percentage computed against the plot would land the
+  car far too high.
 
 ⚠ **Do not group `wallbox_session` with `group by time(1d) tz('Europe/Prague')`
 through influxdb-python.** The query buckets correctly, but the client hands the
