@@ -422,6 +422,37 @@ only clears the label day. **Read the row on the 1st, never "the larger of the
 two"** — for September 2025 the orphan was the larger (986.6 against the correct
 936.1).
 
+### Solár → Dny is a stack too — FVE + síť, with the car beside it
+Added 2026-12-06 on the owner's ask ("do grafu denních statistik přidáme i
+spotřebu ze sítě a spotřebu auta, barevně rozdělené"). `web/energy_daily.py`
+(`methods.energy_days`, fetched on connect, on each switch into Dny, and every
+5 min while that tab is up, because today's bar grows). Per day: `pv`, `grid`,
+`house` from `invertor_daily`, `car` summed from `wallbox_session.energy_wh`.
+
+Two differences from Měsíce, both deliberate:
+- **The grid figure here *is* `gridPowerIn`**, the balance reconstruction — the
+  one thing the monthly tab must never draw. A day has no meter reading to
+  anchor it (the counters are written down every few months), so there is
+  nothing to allocate, nothing to hatch and no `susp`. The key says
+  `z bilance měniče, ne z fakturačního měřidla`; the number is 14–26 % low and
+  only its day-to-day shape is worth much. The owner explicitly did not want
+  the hatching/red carried over: "to je zbytečné".
+- **The car is a bar beside the stack, not a third segment of it.** `pv + grid`
+  is energy *in*; the car is energy *out*, already inside `house`, already
+  inside the inputs. Stacking it would make the bar's total mean nothing. One
+  slot per day (`.sc-slot`) holds the input stack (flex 2) and the car bar
+  (flex 1) on one scale, so "the car took half of what came in" reads off the
+  heights. `house` stays in the tooltip.
+
+⚠ **Do not group `wallbox_session` with `group by time(1d) tz('Europe/Prague')`
+through influxdb-python.** The query buckets correctly, but the client hands the
+bucket labels back in UTC — `2026-12-05T00:00:00+01:00` arrives as
+`…-04T23:00:00Z` — so every `time[:10]` reader slides a day. Measured: the
+17.6 kWh charge of 6 December landed on the 5th. `_readCar` reads the raw points
+with `epoch="s"` and buckets them with `time.localtime`, the same clock
+`wallbox_poller.dayBoundary` cut them with. The same trap is latent in
+`energy_monthly._readHp`, where it can only misplace one hour per month.
+
 ⚠ **A service worker must cache only `res.ok`.** `fetch()` does *not* reject on 401 or 502 — it
 resolves with the error response — so an unguarded `cache.put(req, res.clone())` writes nginx's
 "401 Authorization Required" into the cache *as the page*. That is what broke the panel on

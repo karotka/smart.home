@@ -37,6 +37,7 @@
     --good:#2fb170; --good-ink:#6fe0ac;
     --crit:#ef5350; --crit-ink:#ff9b99;
     --pv:#ffc65c; --heat-glow:rgba(245,165,36,.14);
+    --car:#8d7af0; --car-ink:#bdb1ff;
     --radius:13px; --gap:11px;
     font-synthesis:none;
   }
@@ -158,6 +159,15 @@
   .sc-seg{ width:100%; display:flex; align-items:flex-end; justify-content:center; min-height:0; }
   .sc-seg.pv{ background:var(--pv); }
   .sc-seg.grid{ background:var(--accent-dim); border-radius:2px 2px 0 0; }
+  /* Days mode: one slot per day holding two bars on one scale -- the input
+     stack (síť + FVE) and, beside it, what went into the car. The car is not
+     a third segment of the stack: it is energy that went out, already counted
+     inside the inputs, so stacking it would make the bar's total meaningless.
+     See web/energy_daily.py. */
+  .sc-slot{ flex:1 1 0; min-width:0; height:100%; display:flex; align-items:flex-end; gap:2px; }
+  .sc-slot .sc-bar.stack{ flex:2 1 0; }
+  .sc-slot .sc-bar.car{ flex:1 1 0; background:var(--car); }
+  .sc-slot .sc-bar.car .sv{ color:#15102e; text-shadow:none; }
   /* A month whose figure was divided out of a longer reading is hatched, so
      an allocation never passes for something read off the meter. */
   .sc-seg.grid.roz{ background-image:repeating-linear-gradient(135deg,
@@ -188,6 +198,8 @@
     background-image:repeating-linear-gradient(135deg,
       rgba(255,255,255,.3) 0 3px, transparent 3px 7px); }
   .sc-key2 i.k-susp{ background:var(--crit); }
+  .sc-key2 i.k-car{ background:var(--car); }
+  .sc-key2 b{ color:var(--ink-dim); font-weight:700; font-variant-numeric:tabular-nums; }
   .sc-key2 i.k-house{ background:transparent; border-top:2px solid var(--ink); height:0; }
   /* forecast mode reuses the chart slot, but as a curve rather than bars */
   .sc-bars.curve{ display:block; position:relative; }
@@ -594,6 +606,7 @@
           <!-- Only the months mode uses these: a month label per bar, and a
                key for the stack. Hidden in the other two modes. -->
           <div class="sc-axis" id="scAxis" hidden></div>
+          <div class="sc-key2" id="scKeyD" hidden></div>
           <div class="sc-key2" id="scKey" hidden>
             <span><i class="k-pv"></i>sklizeno z FVE</span>
             <span><i class="k-grid"></i>ze sítě — fakturační měřidlo</span>
@@ -804,7 +817,15 @@ var ws = { sock:null, connected:false,
     var self = this;
     this.sock.onopen = function(){ self.connected = true; setAuth(false);
       setConn(true);
-      poll(); if (self._t) clearInterval(self._t); self._t = setInterval(poll, 3000); };
+      poll(); if (self._t) clearInterval(self._t); self._t = setInterval(poll, 3000);
+      // The day bars are an InfluxDB roll-up, not a live reading: fetch once
+      // on connect (the panel opens on the Dny tab) and then slowly, because
+      // today's bar does grow while the panel is up.
+      ws.send("energy_days", {});
+      if (self._d) clearInterval(self._d);
+      self._d = setInterval(function(){
+        if (solChartMode === "days") ws.send("energy_days", {});
+      }, 300000); };
     this.sock.onclose = function(){ self.connected = false; setConn(false);
       checkAuth();
       setTimeout(function(){ ws.connect(); }, 1500); };
@@ -841,6 +862,7 @@ function route(router, res){
   else if (router === "blinds_command") applyBlind(res);
   else if (router === "alerts_status")  renderAlerts(res);
   else if (router === "energy_months")  { energyMonths = res; drawSolChart(); }
+  else if (router === "energy_days")    { energyDays = res; drawSolChart(); }
 }
 
 /* ---------- renderers ---------- */
@@ -1007,6 +1029,24 @@ var solarDaily = [], solarMonthly = [], solChartMode = "days", fcast = null;
    divides is not. See web/energy_monthly.py. */
 var energyMonths = null;
 var EM_BARS = 13;
+/* Days mode: the same shape a month gets, per calendar day -- harvest, grid
+   import, what the house took and what went into the car, from
+   methods.energy_days. Two things differ from the months tab, and both are
+   deliberate (see web/energy_daily.py):
+
+   * the grid figure is the inverter's energy balance, **not** the billing
+     meter. A day has no meter reading to anchor it -- the counters are
+     written down every few months -- so there is nothing to allocate and
+     nothing to hatch. The number reads 14-26 % low and the key says so.
+   * the car is drawn beside the input stack, not on top of it. It is energy
+     that went out, already inside `house`, already inside the inputs.
+
+   The MQTT `home/invertor/daily/rows/` feed (solarDaily) stays as the
+   fallback: if this call has not answered yet, the tab draws harvest alone,
+   which is what it drew before. */
+var energyDays = null;
+var ED_BARS = 14;
+var DOW_CZ = ["po", "út", "st", "čt", "pá", "so", "ne"];
 function solMode(m){
   solChartMode = m;
   gEl("scDays").classList.toggle("active",   m === "days");
@@ -1017,6 +1057,9 @@ function solMode(m){
   // Re-ask on every switch into months: the series only moves when a meter
   // reading is typed in, and that happens while the panel is up.
   if (m === "months") ws.send("energy_months", {});
+  // Today's bar grows all day, so re-ask on the way in rather than drawing
+  // whatever was true when the panel was opened.
+  if (m === "days") ws.send("energy_days", {});
   drawSolChart();
 }
 function updateSolTotals(){
@@ -1030,14 +1073,18 @@ function updateSolTotals(){
 }
 function drawSolChart(){
   var el = gEl("solChart"); if (!el) return;
-  var axis = gEl("scAxis"), key = gEl("scKey");
+  var axis = gEl("scAxis"), key = gEl("scKey"), keyD = gEl("scKeyD");
   var stacked = (solChartMode === "months" && energyMonths
                  && energyMonths.months && energyMonths.months.length);
-  axis.hidden = !stacked;
+  var dayStack = (solChartMode === "days" && energyDays
+                  && energyDays.days && energyDays.days.length);
+  axis.hidden = !(stacked || dayStack);
   key.hidden  = !stacked;
+  keyD.hidden = !dayStack;
   if (solChartMode === "fcast"){ drawForecast(el); return; }
   el.className = "sc-bars";
   if (stacked){ drawMonthStack(el, axis); return; }
+  if (dayStack){ drawDayStack(el, axis, keyD); return; }
 
   var data = (solChartMode === "months") ? solarMonthly : solarDaily;
   if (!data || !data.length){ el.innerHTML = '<div class="sc-empty">bez dat</div>'; return; }
@@ -1052,6 +1099,64 @@ function drawSolChart(){
   el.innerHTML = bars;
   var t = gEl("scTitle");
   if (t) t.textContent = (solChartMode === "months" ? "Výroba · měsíce" : "Výroba · 14 dní") + " · max " + f1(max) + " kWh";
+}
+
+/* Days: per day, the stack of what came in (FVE + síť) and, beside it on the
+   same scale, what the car took. The car bar's slot is kept even on a day the
+   car did not charge -- the bars then stay on the same rhythm from day to day,
+   and an empty right half is itself the answer to "did it charge?". */
+function drawDayStack(el, axis, keyD){
+  var rows = energyDays.days.slice(-ED_BARS);
+  var max = 1;
+  rows.forEach(function(r){
+    max = Math.max(max, (r.pv || 0) + (r.grid || 0), r.car || 0);
+  });
+  var bars = "", lbl = "", tPv = 0, tGrid = 0, tCar = 0;
+  var pct = function(v){ return v / max * 100; };
+  for (var i = 0; i < rows.length; i++){
+    var r = rows[i], pv = r.pv || 0, grid = r.grid || 0, car = r.car || 0;
+    var tot = pv + grid;
+    tPv += pv; tGrid += grid; tCar += car;
+    var d = new Date(r.d + "T12:00:00");
+    var tip = DOW_CZ[r.dow] + " " + d.getDate() + "." + (d.getMonth() + 1)
+            + ". · FVE " + f1(pv) + " + síť " + f1(grid) + " = " + f1(tot) + " kWh"
+            + (r.house != null ? "\ndům " + f1(r.house) + " kWh" : "")
+            + (car ? (r.house != null ? ", z toho" : "\n") + " auto " + f1(car) + " kWh" : "");
+    // Síť on top, FVE at the bottom -- `.sc-bar.stack` is a column, so the
+    // first segment appended is the top one. Same order as the months tab, so
+    // the yellow band sits in the same place on both.
+    var seg = "";
+    if (grid > 0)
+      seg += '<div class="sc-seg grid" style="flex:' + grid.toFixed(1) + ' 1 0">'
+           + (pct(grid) >= 16 ? '<span class="sv">' + f1(grid) + '</span>' : '') + '</div>';
+    if (pv > 0)
+      seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0">'
+           + (pct(pv) >= 16 ? '<span class="sv">' + f1(pv) + '</span>' : '') + '</div>';
+    bars += '<div class="sc-slot" title="' + tip + '">'
+          + '<div class="sc-bar stack' + (i === rows.length - 1 ? " last" : "")
+          + '" style="height:' + Math.max(3, pct(tot)).toFixed(1) + '%">' + seg + '</div>'
+          + '<div class="sc-bar car" style="height:'
+          + (car > 0 ? Math.max(3, pct(car)).toFixed(1) : "0") + '%">'
+          + (car > 0 && pct(car) >= 16 ? '<span class="sv">' + f1(car) + '</span>' : '')
+          + '</div></div>';
+    // Day number, and the whole date wherever the month turns over -- a bare
+    // "1" between a 30 and a 2 reads as a gap in the series.
+    var turn = (d.getDate() === 1 || i === 0);
+    lbl += '<span' + (turn ? ' class="jan"' : '') + '>'
+         + (turn ? d.getDate() + "." + (d.getMonth() + 1) + "." : d.getDate()) + '</span>';
+  }
+  el.innerHTML = bars;
+  axis.innerHTML = lbl;
+  // The totals go in the key rather than the title: the title line already
+  // carries the month/year harvest, and the key is where the colours are
+  // being named anyway.
+  keyD.innerHTML =
+      '<span><i class="k-pv"></i>z FVE <b>' + Math.round(tPv) + ' kWh</b></span>'
+    + '<span><i class="k-grid"></i>ze sítě <b>' + Math.round(tGrid)
+    + ' kWh</b> — z bilance měniče, ne z fakturačního měřidla</span>'
+    + '<span><i class="k-car"></i>do auta <b>' + f1(tCar) + ' kWh</b></span>';
+  var t = gEl("scTitle");
+  if (t) t.textContent = "Elektřina · " + rows.length + " dní";
 }
 
 /* Stacked months: PV harvest + billed grid import = the month's electricity.

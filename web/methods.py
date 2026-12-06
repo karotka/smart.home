@@ -5,6 +5,7 @@ able to call them with json-rpc without any editing to the pipeline.
 #import RPi.GPIO as gpio
 
 from config import conf, sendReq
+import energy_daily
 import energy_monthly
 import utils
 import pickle
@@ -1734,6 +1735,18 @@ def energy_months(**kwargs):
     `grid_src` flag saying whether its figure is a reading or an allocation.
     """
     return energy_monthly.monthlySeries(**kwargs)
+
+
+def energy_days(**kwargs):
+    """Daily energy for the panel's Solár → Dny bars.
+
+    Harvest, grid import, what the house took and what went into the car, per
+    calendar day. `energy_daily` explains why the grid figure here is the
+    inverter's balance rather than the billing meter (a day has no meter
+    reading to anchor it) and why the car is drawn beside the stack instead of
+    on top of it.
+    """
+    return energy_daily.dailySeries(**kwargs)
 
 
 # Backward-compatible aliases for legacy frontend method names
