@@ -287,16 +287,21 @@ def tablet(request: Request):
         except Exception:
             return None
 
-    switches = []
-    for id_, v in conf.Lights.items.items():
-        switches.append({"id": id_, "name": v["name"], "type": "relay", "value": _lv(id_)})
-    SWITCH_PKEYS = {"keyjup78v54myhan", "keyuh3jxk9wu8ruj"}
+    # Tuya first, relays after — the owner's order, and the one the mobile
+    # /light.html now uses too. The product-key filter comes from
+    # [Lights].switchProductKeys, not a copy of it: this route, lights_load and
+    # lights_poller.py all have to agree on what counts as a switch, and a
+    # literal here is exactly how that drifts.
+    tuya, relays = [], []
     for _id, d in conf.Tuya.devices.items():
         if not d.get("name") or not d.get("ip"):
             continue
-        if d.get("productKey") not in SWITCH_PKEYS:
+        if d.get("productKey") not in conf.Lights.switchProductKeys:
             continue
-        switches.append({"id": d["id"], "name": d["name"], "type": "tuya", "value": _lv(d["id"])})
+        tuya.append({"id": d["id"], "name": d["name"], "type": "tuya", "value": _lv(d["id"])})
+    for id_, v in conf.Lights.items.items():
+        relays.append({"id": id_, "name": v["name"], "type": "relay", "value": _lv(id_)})
+    switches = tuya + relays
 
     blinds_by_room = {}
     for sid, cfg in conf.Blinds.items.items():
