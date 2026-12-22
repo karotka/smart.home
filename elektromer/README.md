@@ -1,6 +1,6 @@
 # Fakturační elektroměr — odečty VT/NT
 
-Ruční odečty hlavního elektroměru, **2019-08-21 až 2026-12-01**, 73 záznamů.
+Ruční odečty hlavního elektroměru, **2019-08-21 až 2026-12-22**, 74 záznamů.
 Přeneseno 1. 12. 2026 z `~/Notebooks/Spotreba` na .224, kde to leželo
 **necommitnuté od prosince 2024** — tamní repo `karotka/Notebooks` má poslední
 commit 2024-12-15, ale `data.csv` se ručně dopisoval do května 2026.
