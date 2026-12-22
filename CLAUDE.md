@@ -75,6 +75,19 @@ Access is **mobile-only now** — the old Pi4 wall-display/kiosk is dropped.
   Units in `invertor/service/`.
 - `heatpump/` — Tuya heat-pump monitor. `heatpump/hp_monitor.py` (tinytuya) → InfluxDB db `hp`.
   Unit `heatpump/service/hp.service`. Web controls it via `heatpump_*` methods.
+  It polls **two** Tuya devices: the heat pump itself (`HP_ID`, all the registers —
+  flow/return, tank, compressor Hz, EEV, fan) and a smart socket (`TC_ID`, `current`,
+  `power`, `voltage`). They fail **independently**, and the registers are the half
+  that goes: ⚠ **the HP can keep answering `status()` while returning a DPS subset
+  with none of the 101–116 sensor keys** — nothing is logged, because `_readDps`
+  only warns when `dps` is missing altogether. From 2026-12-19 13:53 (an hp_monitor
+  restart) to 2026-12-22 20:54 that is exactly what happened: ~8000 register samples
+  per 12 h dropped to **zero**, while `power` kept its ~11 points/min throughout.
+  A `systemctl restart hp` brought them back. So **count the register fields, not
+  the points** — `select count("compresorFrequency"), count("power") … group by
+  time(12h)` says in one query whether the pump or only the socket is being read.
+  Note the downstream cost: `checker.__hpTankTemp` reads DPS 108 live, so a register
+  blackout silently fails the garage gate closed.
 - `bms.monitor.pi/` — battery BMS BLE central, runs on the **BMS Pi (.1.225)**.
   **Deployed as a loose copy at `/home/pi/bms_daemon.py` (NOT the git checkout)**, venv
   `/home/pi/bms/bin/python`, logs to `/var/log/bms_daemon.log` (not journald). Talks to JK
@@ -1521,4 +1534,18 @@ only** — blinds from `[Blinds]` and plugs from `snapshot.json`.
   `changeManifoldStatus` writes only on change, so Redis still says `000000000` and the daemon
   never corrects it. Recover with `curl http://192.168.0.5/000000000`. Read the water
   temperature from Redis `heating_watter`, never from the device.
+- ⚠ **`RotatingFileHandler(path, backupCount=N)` without `maxBytes` never rotates.**
+  `backupCount` alone looks like rotation and is not; `maxBytes` defaults to 0 = unbounded.
+  `hp_monitor.py` carried that for years and `heatpump/log/hp_log` reached **217 MB**
+  (fixed 2026-12-22, `maxBytes=1_000_000`). The volume driver was a per-cycle
+  `logging.info("Send data ok")` every ~5 s — 17k lines/day of nothing, which is also
+  why the rotation would have been useless without demoting it to `debug`: real events
+  (rediscovery, dead devices) must fit inside the window. Same shape to check in any
+  other daemon here. `state_recorder.py` has it right.
+- ⚠ **A pidfile guard that only tests `os.path.isfile` turns a restart into a restart
+  loop.** The file is not removed on exit, so the replacement process reads its
+  predecessor's pid, calls it "already running" and exits — and with `Restart=always`
+  systemd raises it again every `RestartSec`. `hp_monitor.createPid` did this until
+  2026-12-22; it now checks `/proc/<pid>` and only yields to a pid that is alive.
+  **Check this before restarting any daemon here that writes a pidfile.**
 - Repo is public — do not commit secrets (Tuya keys, tokens, htpasswd, certs).
