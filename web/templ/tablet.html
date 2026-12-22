@@ -1203,7 +1203,10 @@ function drawMonthStack(el, axis){
     var h = Math.max(3, tot / max * 100);
     var tip = r.m + " · FVE " + kwh(pv) + " + síť " + kwh(grid) + " = " + kwh(tot) + " kWh"
             + (r.grid_src === "susp" ? " (⚠ chybně opsaný odečet vynechán, rozpočteno z delšího úseku)"
-               : r.grid_src && r.grid_src !== "mer" ? " (síť rozpočtena)" : "")
+               : r.grid_src && r.grid_src !== "mer"
+                 ? (r.grid_meas ? " (z toho " + kwh(r.grid_meas) + " kWh z odečtů, zbytek rozpočten)"
+                                : " (síť rozpočtena)")
+                 : "")
             + (r.house != null ? "\ndům " + kwh(r.house) + " kWh" : "")
             + (r.hp != null ? ", z toho čerpadlo " + kwh(r.hp) + " kWh" : "");
     var seg = "";
@@ -1216,11 +1219,30 @@ function drawMonthStack(el, axis){
     // than looking like a month nothing was bought in.
     var gridPct = grid / max * 100;
     var inside = gridPct >= 16;
-    if (grid > 0)
-      seg += '<div class="sc-seg grid'
-           + (r.grid_src === "susp" ? " susp" : r.grid_src && r.grid_src !== "mer" ? " roz" : "")
-           + '" style="flex:' + grid.toFixed(1) + ' 1 0">'
-           + (inside ? '<span class="sv">' + kwh(grid) + '</span>' : '') + '</div>';
+    // The hatch marks an allocation, so it belongs on the allocated kWh and
+    // not on the month. December 2026 is exact from the 2nd to the 22nd and
+    // only its 1st hangs off the November reading -- 41 kWh of 1154, which
+    // used to hatch the whole bar. So the segment is split: what the meter
+    // says, solid, and what was divided out of a longer interval, hatched on
+    // top of it. `susp` is not an allocation but a figure that may have
+    // absorbed a typo, so it stays one red block.
+    var meas = (r.grid_src === "susp") ? 0 : Math.min(grid, r.grid_meas || 0);
+    var alloc = grid - meas;
+    if (grid > 0){
+      // The label carries the month's whole grid figure, so it goes in
+      // whichever of the two parts has the room for it.
+      var lblIn = inside ? (meas >= alloc ? "meas" : "alloc") : "";
+      if (alloc > 0)
+        seg += '<div class="sc-seg grid'
+             + (r.grid_src === "susp" ? " susp" : " roz")
+             + '" style="flex:' + alloc.toFixed(1) + ' 1 0">'
+             + (lblIn === "alloc" ? '<span class="sv">' + kwh(grid) + '</span>' : '')
+             + '</div>';
+      if (meas > 0)
+        seg += '<div class="sc-seg grid" style="flex:' + meas.toFixed(1) + ' 1 0">'
+             + (lblIn === "meas" ? '<span class="sv">' + kwh(grid) + '</span>' : '')
+             + '</div>';
+    }
     if (pv > 0)
       seg += '<div class="sc-seg pv" style="flex:' + pv.toFixed(1) + ' 1 0">'
            + (pv / max * 100 >= 16 ? '<span class="sv">' + kwh(pv) + '</span>' : '') + '</div>';

@@ -54,6 +54,12 @@ worse than one that shows neither:
     susp  inside a span that had a mistyped reading dropped out of it (see
           `_spans`), so the span total is exact but its internal boundary is
           gone and the whole span was split by InfluxDB
+
+The flag is the month's worst case, which on its own overstates things: a
+month can be 96 % exact and still read `roz` because one day at its edge hangs
+off the previous interval. So `grid_meas` goes with it -- the kWh of that
+month's import that rest on readings alone. The panel draws that part solid
+and hatches only the remainder, instead of condemning the whole bar.
 """
 
 import calendar
@@ -189,11 +195,21 @@ def _spans(meter):
 def _allocate(meter, daily):
     """Distribute each meter interval over its days.
 
-    Returns ({date: (vt_kWh, nt_kWh)}, {month: provenance}), where the
-    provenance is the worst case among the intervals touching that month --
-    one straddling interval is enough to make the whole month an allocation.
+    Returns ({date: (vt_kWh, nt_kWh)}, {date: (vt_kWh, nt_kWh)},
+    {month: provenance}) -- every day, then the subset of each day that came
+    out of an interval lying wholly inside one month, then the worst case
+    among the intervals touching that month.
+
+    The second dict exists because the worst case alone is too blunt a verdict
+    on a month. December 2026 is the case that forced it: a reading on the
+    22nd makes 2-22 December exact to the kWh, but 1 December still hangs off
+    the November interval, so the month is "roz" on the strength of 41 kWh out
+    of 1154. Flagging the whole bar as an allocation there says something
+    false about the other 96 %. The panel hatches the allocated part only, and
+    this is the number that says how much of the bar that is.
     """
     perDay = {}
+    exactDay = {}
     quality = {}
 
     for d0, d1, gvt, gnt, merged in _spans(meter):
@@ -230,6 +246,9 @@ def _allocate(meter, daily):
             share = w / total
             vt, nt = perDay.get(d, (0.0, 0.0))
             perDay[d] = (vt + gvt * share, nt + gnt * share)
+            if not straddles and not merged:
+                a, b = exactDay.get(d, (0.0, 0.0))
+                exactDay[d] = (a + gvt * share, b + gnt * share)
             # Worst case wins: one straddling interval makes the whole month
             # an allocation, however exact its other days are.
             order = {"mer": 0, "roz": 1, "lin": 2, "susp": 3}
@@ -237,7 +256,7 @@ def _allocate(meter, daily):
             if order[mark] >= order.get(quality.get(key), -1):
                 quality[key] = mark
 
-    return perDay, quality
+    return perDay, exactDay, quality
 
 
 def _readMonthly(client):
@@ -326,7 +345,7 @@ def monthlySeries(firstMonth="2023-12"):
 
     meter = _readMeter(client)
     daily = _readDailyGrid(client)
-    perDay, quality = _allocate(meter, daily)
+    perDay, exactDay, quality = _allocate(meter, daily)
     monthly = _readMonthly(client)
     hp = _readHp(hpClient)
 
@@ -335,6 +354,13 @@ def monthlySeries(firstMonth="2023-12"):
         key = _monthKey(d)
         a, b = gridByMonth.get(key, (0.0, 0.0))
         gridByMonth[key] = (a + vt, b + nt)
+
+    # The part of each month that rests on readings alone, for the panel to
+    # draw solid while it hatches the rest. See `_allocate`.
+    measByMonth = {}
+    for d, (vt, nt) in exactDay.items():
+        key = _monthKey(d)
+        measByMonth[key] = measByMonth.get(key, 0.0) + vt + nt
 
     keys = sorted(set(gridByMonth) | set(monthly) | set(hp))
     keys = [k for k in keys if k >= firstMonth]
@@ -350,6 +376,7 @@ def monthlySeries(firstMonth="2023-12"):
             "grid_vt": None if vt is None else round(vt, 1),
             "grid_nt": None if nt is None else round(nt, 1),
             "grid_src": quality.get(k),
+            "grid_meas": round(measByMonth.get(k, 0.0), 1) or None,
             "grid_est": round(inv.get("grid_est", 0.0), 1) or None,
             "house": round(inv["house"], 1) if inv.get("house") else None,
             "pv": round(inv["pv"], 1) if inv.get("pv") else None,
