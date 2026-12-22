@@ -66,12 +66,24 @@ mapping2 = {
 pidfile = "/tmp/hp.pid"
 
 def createPid():
+    """Refuse to start twice -- but only against a process that is still alive.
 
+    The file is never removed on exit, so a plain `systemctl restart hp` used
+    to hand the new process its predecessor's pid, which it read as "already
+    running" and quit on; with `Restart=always` that is a restart loop every
+    10 s, not a stopped service. So the pid is checked, not just the file.
+    """
     pid = str(os.getpid())
 
     if os.path.isfile(pidfile):
-        print ("%s already exists, exiting" % pidfile)
-        sys.exit()
+        try:
+            with open(pidfile) as fh:
+                old = int(fh.read().strip())
+        except (ValueError, OSError):
+            old = None
+        if old is not None and old != os.getpid() and os.path.isdir("/proc/%d" % old):
+            print("%s already exists and pid %d is alive, exiting" % (pidfile, old))
+            sys.exit()
 
     f = open(pidfile, 'w')
     f.write(pid)
@@ -83,7 +95,9 @@ def createLog():
     Creates a rotating log
     """
     log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "log/hp_log")
-    handler = RotatingFileHandler(log_path, backupCount=5)
+    # maxBytes is NOT optional: without it RotatingFileHandler keeps
+    # backupCount but never rotates, and the file grew to 217 MB by Dec 2026.
+    handler = RotatingFileHandler(log_path, maxBytes=1_000_000, backupCount=5)
     formatter = logging.Formatter(
         '%(asctime)s hp [%(process)d]: %(message)s',
         '%b %d %H:%M:%S')
@@ -116,7 +130,9 @@ def writeDb(data):
 
     client = getClient()
     client.write_points(df, 'hp', protocol='line')
-    logging.info("Send data ok time: %s", dt)
+    # Every ~5 s, so at INFO it was the only thing in the log and pushed the
+    # real events (rediscovery, dead devices) out of the rotation window.
+    logging.debug("Send data ok time: %s", dt)
 
 
 def remapAllKeys(dps):

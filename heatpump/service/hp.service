@@ -1,13 +1,17 @@
+# Installed copy lives at /etc/systemd/system/hp.service on .224 and must match
+# this file -- the old version in git still carried the Pi4 /home/pi paths.
 [Unit]
-Description=Heat pump monitor
-After=multi-user.target
+Description=Smart-home heat pump monitor
+After=network-online.target
+Wants=network-online.target
 
 [Service]
-WorkingDirectory=/home/pi/smart.home/heatpump
-ExecStart=python3 /home/pi/smart.home/heatpump/hp_monitor.py
-User=root
+WorkingDirectory=/home/karotka/git/smart.home/heatpump
+ExecStart=/usr/bin/python3 /home/karotka/git/smart.home/heatpump/hp_monitor.py
+Restart=always
+RestartSec=10
+User=karotka
 PIDFile=/tmp/hp.pid
 
 [Install]
 WantedBy=multi-user.target
-
