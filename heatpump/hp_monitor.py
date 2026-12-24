@@ -19,6 +19,7 @@ mapping = {
         "2" : "workMode",
         "5" : "mode",
         "6" : "temperatureUnit",
+        "15" : "fault",
         "101" : "waterInletTemperature",
         "102" : "waterOutletTemperature",
         "103" : "ambientTemperature",
@@ -37,7 +38,17 @@ mapping = {
         "117" : "windSpeedFan2"
         }
 
+# DPS 15 is the only register the unit reports that nothing used to read.
+# The manual (heatpump/doc/manual-powerworld-r32.md) has no DPS table at all --
+# it documents the controller's `Er xx` codes -- so that 15 carries them is
+# inferred from the schema, not measured: the only value ever seen is 0, with
+# the unit running. It is recorded anyway, because without it a stopped
+# compressor and a hard fault look identical in InfluxDB, which is exactly
+# what made the December register blackout undiagnosable. The first non-zero
+# value is also what decides whether the guess was right -- hence the
+# unconditional log below, which must not be demoted to debug.
 mapping1 = {
+        "15" : "fault",
         "101" : "waterInletTemperature",
         "102" : "waterOutletTemperature",
         "103" : "ambientTemperature",
@@ -242,6 +253,29 @@ def _readDps(device, label):
     return dps
 
 
+def _noteFault(dataDict):
+    """Log a fault-register transition once, at WARNING.
+
+    Compare against the raw manual table, not against a decode table: whether
+    the value is a single `Er xx` code or a summed bit-field like `Er 20`'s
+    sub-codes is unknown until one shows up, and guessing here would turn an
+    unknown into a wrong answer in the log.
+    """
+    global _lastFault
+    cur = dataDict.get("fault")
+    if cur is None or cur == _lastFault:
+        return
+    if _lastFault is None:
+        logging.info("hp fault register = %s", cur)
+    elif cur:
+        logging.warning("hp fault register %s -> %s -- see Er codes in "
+                        "heatpump/doc/manual-powerworld-r32.md", _lastFault, cur)
+    else:
+        logging.warning("hp fault register cleared (%s -> 0)", _lastFault)
+    _lastFault = cur
+
+
+_lastFault = None
 devices = {did: _buildDevice(did) for did in DEVICES}
 fail_streak = {did: 0 for did in DEVICES}
 # After this many consecutive empty reads on a device, assume DHCP moved
@@ -275,6 +309,7 @@ try:
                     fail_streak[did] = 0
 
         if dataDict:
+            _noteFault(dataDict)
             try:
                 writeDb(dataDict)
             except Exception:
